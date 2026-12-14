@@ -18,3 +18,18 @@ __pycache__/
 datasets/
 results/
 logs/
+
+
+# Local build and tooling artifacts
+*.egg-info/
+.ruff_cache/
+build/
+dist/
+.coverage
+htmlcov/
+
+# Frontend and local dependency artifacts
+node_modules/
+frontend/dist/
+playwright-report/
+test-results/

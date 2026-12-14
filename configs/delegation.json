@@ -1,0 +1,9 @@
+{
+  "enabled": true,
+  "initial_agents": 2,
+  "additions_per_round": 1,
+  "max_replanning_rounds": 2,
+  "prefer_reuse": true,
+  "stop_without_new_evidence": true,
+  "report_reserve_fraction": 0.25
+}

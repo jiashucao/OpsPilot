@@ -1,0 +1,5 @@
+{
+  "accumulation": ["boutique/admission/1"],
+  "validation": ["boutique/admission/2"],
+  "test": ["boutique/admission/3"]
+}

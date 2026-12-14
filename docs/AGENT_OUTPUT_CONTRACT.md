@@ -1,0 +1,27 @@
+# 子Agent输出契约（2026-12-14）
+
+用户明确要求“只返回JSON，优先保留格式化数据”。本次要求取代此前子任务允许Markdown代码块解析兼容的处理。
+
+## 当前行为
+
+Master创建的子Agent统一使用AgentSpec.output_format=task_json。角色提示要求仅返回JSON对象，不带Markdown或前后说明。必需字段严格校验，额外JSON字段保留。TaskResponse校验字段：task_completion、hypothesis_status、summary、actual_vs_expected、evidence、gaps。只接受完整合法JSON，不从长文本中提取嵌入的JSON；实际与预期对比仍兼容JSON列表/对象输入并无语义改写地保存比较内容。
+
+Scheduler在运行结束后校验回执。合法时worker.result只保留一个task_response，answer置null；非法或缺失时标failed/invalid_task_response，已有观测仍归档并可通过run_id查询。模型是否遵守格式不是提示词保证，程序保证的是不接受、不回传非法长文本作为有效回执；没有增加隐式真实重试。
+
+Master的wait_agents和working_state优先返回有界结构化回执，不再同时携带answer/answer_excerpt文本。原始模型回答仍在llm_responded事件中，用于审计，不重复作为诊断工作状态。直接使用Runtime的普通单Agent和固定基线保留默认text契约，不强迫所有用途输出子任务JSON。
+
+## 上下文优先级
+
+上下文超出字符上限时，有结构化工作状态的Master可以逐完整assistant/tool轮次裁掉历史，必要时连最近一轮也从工作窗口移出；系统、任务及当前结构化状态优先保留。不拆开tool_call/tool_result，不删除事件归档。若系统/任务/结构化状态本身仍超过限制，仍返回context_limit_reached，不静默破坏结构。
+
+没有状态快照的子Agent仍至少保留最近一轮，避免丢掉唯一工具观测。该机制不承诺所有上下文超限都已解决。
+
+## 验证
+
+Mock验证合法JSON回执不重复回传文本，纯文本/Markdown包裹JSON被拒绝，合法扩展字段被保留，格式错误不泄漏到Master状态，原始回答仍可在事件中找到；大段最近历史可归档而JSON状态保留。Mock演示和反馈重规划fixture同步改为真实遵守新契约，历史重放保留旧text格式，不改旧记录或分数。
+
+本轮没有新增真实API调用；此前3例结果仍属于旧版本，不能据当前单元测试宣称真实消耗或准确率已改善。
+
+
+## 五例复测后的校验修正
+2026-12-14真实五例中发现3份合法JSON因额外字段被整体拒绝，属于校验过严。TaskResponse现使用extra=allow保留扩展结构化数据；核心字段缺失、枚举错误与JSON语法错误仍拒绝，不因增加字段重做整段诊断。原5例结果不改，19份回执离线重放从14份可解析到17份，另2份真实语法错误仍失败；没有据此宣称真实调用节省已验证。

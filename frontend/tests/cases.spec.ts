@@ -1,0 +1,28 @@
+import {test,expect} from '@playwright/test';
+test('browse real local cases, select environment without issuing model requests',async({page})=>{
+ let submissions=0;
+ page.on('request',r=>{if(r.method()==='POST'&&r.url().endsWith('/api/sessions'))submissions++;});
+ await page.goto('/');
+ await expect(page.getByRole('heading',{name:'Cloud-OpsBench 案例库'})).toBeVisible();
+ await expect(page.locator('.case-tile')).toHaveCount(12);
+ const first=await page.locator('.case-tile b').first().innerText();
+ await page.getByRole('button',{name:'下一页'}).click();
+ await expect(page.locator('.case-tile b').first()).not.toHaveText(first);
+ await page.getByLabel('案例系统').selectOption('trainticket');
+ await expect(page.locator('.case-tile b').first()).toContainText('trainticket/');
+ const selected=await page.locator('.case-tile b').first().innerText();
+ const query=await page.locator('.case-tile p').first().innerText();
+ await page.locator('.case-tile').first().click();
+ await expect(page.getByLabel('诊断环境')).toHaveValue('cloudops');
+ await expect(page.getByLabel('案例 ID')).toHaveValue(selected);
+ await expect(page.getByLabel('故障描述')).toHaveValue(query);
+ await expect(page.getByText('GetResources',{exact:true})).toBeVisible();
+ await expect(page.getByRole('button',{name:'开始诊断'})).toBeDisabled();
+ await page.getByLabel('模型后端').selectOption('real');
+ await expect(page.getByRole('button',{name:'开始诊断'})).toBeEnabled();
+ await page.screenshot({path:'results/case-browser-desktop.png',fullPage:true});
+ await page.setViewportSize({width:390,height:844});
+ await page.screenshot({path:'results/case-browser-mobile.png',fullPage:true});
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth)).toBeTruthy();
+ expect(submissions).toBe(0);
+});
