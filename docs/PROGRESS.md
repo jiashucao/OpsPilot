@@ -366,3 +366,270 @@ Harness重复执行检查全0，一次JSON语法错误同run局部修复；135�
 ## 2026-12-14：按用户要求补充具体案例完整复盘
 
 仅阅读历史trainticket/startup/24（extended-time-check）轨迹，无新增模型调用。整理docs/CASE_TRACE_SECRET_MISMATCH.md：3次真实任务派发原文、授权工具、假设预期及全部70次控制/诊断工具请求与返回摘录；完整参数和未截断结果导出到原运行目录tool_call_walkthrough.json，未改SQLite/原报告。该例为历史feedback模式，不是30例dynamic基线。明确记录补派任务与权限不一致（要求DescribeResource但该Agent未授权、实际partial），以及不支持查询/缺快照的错误返回，不将这些当成功取证；Master最终读取另一个Agent已有事件原文后提交报告。
+
+## 2026-12-14：自反馈从记录扩展为执行闭环
+
+用户要求必须看到实际效果。本轮新增任务attempt_id及独立任务/预期快照；反馈有feedback_id、动作状态和后续任务关联；调度成功才进入awaiting_review，补查后再次反馈才算落实。待办阻止直接报告；已有证据充分或无法验证/受限可说明理由关闭，不强制额外调用。补查自动携带前次预期、实际回执和反思摘要。超时/取消仍持久化已发生的反馈与任务。收敛时保留已有观测读取及反馈关闭工具，不扩展调度。
+
+实现位于feedback/controller、orchestration/master/scheduler/service，未修改评测/Skill进化。新测试验证快照、陈旧/重复反馈、待办与未复核任务阻止报告、调度拒绝不伪装执行、充分证据无需追加任务、超时轨迹不丢失。首轮142项通过，随后新增超时持久化专项通过，最终全量结果待记录。
+
+真实对照已启动results/feedback-effect-20261214T122841Z，固定原30例名单前两例（codedefect/7、scheduling/150），两组顺序交替，共4次；共用同一源码快照、同一配置，仅切dynamic/feedback。仍总600/子90秒、4Agent/并发2、不限制Token/调用/轮数。所有运行结束后才读取答案，不替换失败、不覆盖旧基线。当前尚未结束，不宣称准确率改善。设计与局限见docs/FEEDBACK_EXECUTION_LOOP.md。
+
+补充验证：143项全量测试通过，Ruff与git diff --check通过。真实对照前两次（codedefect/7关闭/开启）均完成报告，开启组有1次已复核的关联补查，两组同报app/checkoutservice + code_busy_loop；此时尚不读取参考答案。两次Harness六类执行审查全0。正在继续第二例的开启/关闭运行；发现模型仍可能把含局部反驳的复合预期整体标成SUPPORTED，记录为语义反馈质量问题，不能仅凭SUPPORTED次数声称效果。
+
+### 首轮真实检查中止并修复重复检索
+
+scheduling/150开启组确认大量参数完全相同的read_observation请求，手动SIGINT停止（非收紧预算）。会话取消状态、反馈和任务已持久化，已知866299Token/80模型请求/328.85秒、usage不完整；旧批次2完成/1取消/1未运行，interruption.json保存。不能报告该批完整正确率或当自反馈成功。
+
+补充已读索引持久注入Master工作状态、重复请求拒绝并指向已有摘录；不同查询/页码仍开放，未设调用数上限。新增回归后144 passed、Ruff通过。新批results/feedback-effect-20261214T123949Z仅同一scheduling案例两组、同一新源码，未覆盖旧结果；启动时未读取此次答案，结束后才核对。
+
+### 第二轮未通过，修正收尾阶段工具权限
+
+123949Z批次仍持续wait/原文搜索：feedback实际先以llm_request_failed结束，safe分类provider_http_error，363.15秒/109请求/已知1093367Token、usage不完整；准备手动停止时dynamic刚启动即取消（0.54秒/1请求/已知0Token），不是完成的对照。interruption.json与审查文件已保存，不将失败丢弃。
+
+定位到本轮新增的收敛期read开放也扩大了循环空间。恢复收敛期隐藏read_observation，保留submit_feedback/close_feedback/finish；已收集完的一轮隐藏wait，下一次真实派发后重新开放wait。该改变以生命周期状态控制可用动作，没有加调用数上限。新回归确保收敛时有反馈关闭路径而无继续等待/翻阅/扩展路径；145 passed、Ruff通过。最终小样本批results/feedback-effect-20261214T124656Z，同一scheduling案例开启/关闭新源码各一次，结束后报告实际结果，不将前两轮失败混成成功样本。
+
+### 第三轮仍有绕过复核的循环，改为严格反馈阶段
+
+124656Z反馈组因持续list/read、未复核已返回的补查而手动取消，213.61秒/55请求/已知524583Token、usage不完整，另一组未运行；interruption.json记录。没有强行把有补查当成功。
+
+最终改为显式阶段工具权限：一轮收集完先review（只可submit_feedback，所有本轮回执需逐项复核）；有待办则action（补派/复用或close_feedback，仍受原Scheduler策略约束）；全部关闭则report（finish_diagnosis）。新任务执行后重新进入review。feedback_phase/review_required保留在结构状态，不靠聊天记忆驱动。Mock按system角色识别Master，避免把工具集合缩小误认为子Agent；旧对照Mock行为保持。
+
+146项自动化通过，随后清理一处测试未用局部变量并Ruff通过。新小样本results/feedback-effect-20261214T125203Z，源代码冻结，同一scheduling案例两组各一次，仍无费用/Token/次数上限，600/90秒；结束后再核对答案。前面调试批次均保留，不能合并成提升准确率的证据。
+
+## 2026-12-14：用户明确暂停，明天再继续（恢复入口）
+
+已按用户要求停止所有本轮check_feedback_effect进程，当前无该真实测试进程；不自动恢复、不安排定时运行。代码未提交、未推送，原始调试失败与取消记录全部保留。
+
+最新实现：任务attempt快照、反馈动作关联、execution/review/action/report工具阶段、未复核/未关闭项阻止报告、已读索引与相同请求拒绝、超时/取消持久化。最后补充：失败任务由程序归一为EXECUTION_FAILED，另存requested_status保留Master原判断；不把执行失败当成支持/反驳环境假设。反馈校验错误以feedback_transition_rejected及固定原因返回，避免只有tool_execution_failed导致模型无法纠正。新增失败补查可复核并明确受阻关闭的回归。最后一次全量147 passed，Ruff通过；随后仅记录暂停，没有新功能修改。
+
+真实验证尚未达标，不能说准确率提升已证明。完整同源码小对照125203Z：scheduling/150的feedback无结构化报告（0/1），dynamic报告不匹配（0/1）。开启组补查模型调用失败后，Master用INCONCLUSIVE反馈被旧控制器笼统拒绝，重复3次后给纯文本，故missing_structured_report；据此修复执行失败状态归一与可恢复错误提示。该修复尚未完成真实验证。
+
+最新复测125659Z由用户暂停取消：feedback会话d106f8bd69ac4e579db28d1865ea8bd6，34.96秒、16模型请求、已知88994Token、usage_complete=false，另一组未运行。interruption.json明确记录用户暂停，不能计作完成样本。之前122841Z/123949Z/124656Z各批次的中止/失败详情在各自interruption.json；不是可合并的同源码对照，也不能删掉失败只保留成功。
+
+明天用户明确继续后：先git status，阅读本段与docs/FEEDBACK_EXECUTION_LOOP.md及各批次真实记录；核对最新代码，不直接启动全量付费实验。优先检查状态归一后的异常恢复与阶段控制是否能稳定产出报告，再小样本成对验证。语义质量仍有缺陷：复合预期含局部反驳却整体SUPPORTED；程序状态闭环不等于诊断答案改善。保留所有历史基线，评测/Skill进化未改，不用标准答案调整运行中的推理。
+
+## 2026-12-15：恢复后小样本成对复测完成
+
+恢复时保留全部未提交修改，未新增核心代码；147项测试与Ruff通过。修正文档编号与阶段说明。在新目录results/feedback-effect-20261214T231740Z对scheduling/150开启/关闭各运行一次；同源码、deepseek-flash、SDK retries=0、总600/子90秒、4Agent/并发2、累计Token/调用/轮数不限，未启用Skill进化。结束后才读取参考答案，源码hash一致，两组usage完整。
+
+两组均完成报告，类型taint_toleration_mismatch正确，但均报node/worker-01，参考组件app/checkoutservice，故两组组件与联合均0/1，没有证明准确率提升。开启组3反馈（2反驳、1支持），1次关联补查复核、未决0；24模型调用/206328Token/64.35秒。关闭组27调用/226045Token/83.03秒。仅单次差异，不能断言稳定节省。六类Harness审查两组全0。
+
+此次阶段控制正常完成，昨天失败反馈死锁未重现；本次没有自然触发EXECUTION_FAILED，不能说真实异常恢复分支已覆盖（该分支有Mock回归）。报告及限制见docs/FEEDBACK_RESUME_CHECK.md和批次RESULT.md；未改评测、未宽松匹配、未覆盖旧记录。当前无本轮真实测试进程。下一步先核对组件字段语义与复合预期判定质量，再决定扩展成对样本；不因单例类型正确就称自反馈提高正确率。
+
+## 2026-12-15：用户授权扩大范围，以实际提升为验收目标
+
+固定原30例名单第3～14项12个积累集案例，各跑dynamic/feedback，交替顺序，共24次，不按历史得分选案例、不替换失败。新批results/feedback-effect-20261214T232411Z，plan.protocol在执行前记录样本、主要指标、阈值与停止规则；analysis_at_execution.py保存分析脚本。无核心代码变更；同模型/配置/共享源码，600/90秒、不限累计Token/调用/轮数。
+
+两项预先指定验收：联合准确率（单侧精确McNemar），或Token减少（配对log比例符号置换检验，且所有报告完成/usage完整、观察到的联合正确数不降低、总Token下降）。两项Bonferroni阈值各p<.025；耗时和调用次数只描述，不看完结果后改验收指标。不做统计非劣效或最终测试集泛化宣称；此为积累集小样本，需要独立确认。原始失败/超时计入，缺失运行不能通过；不因中间结果好看提前停止，不自动重试。
+
+新增scripts/expanded_feedback_check.py及两项分析回归：149 passed。测试导入排序单项Ruff提示已修正，随后复查；该改动不影响运行源码/分析。当前正在顺序运行，结束前不宣称有效；完整summary与VERDICT.json由同一进程自动生成，不要把plan/部分progress当结果。
+
+## 2026-12-15：按用户要求只读复核EvoAgent跨任务进化
+
+用户先暂缓自反馈讨论，要求既有批次跑完后观察，同时先看EvoAgent。实际阅读EvoAgent的skill_evolution、evolution/evolution_v2、skills、runtime、agentic_core、memory、service、store、API调用处和Skill专项测试，未修改/执行该项目，未消耗其API。已整理docs/EVOAGENT_EVOLUTION_REVIEW.md。
+
+关键区别：MemoryManager召回历史记忆；SkillEvolutionEngine.auto_propose按确认漏报新增Markdown指导、按误报删除已学习块（主要确定性模板）；另有LLM生成提示词/结构化策略候选路径，自动生成走shadow门禁，不直接上线。Skill新旧版本四组validation/holdout回放，通过提升与非回退门禁才激活，历史版本保留，正常回滚API只接受已有激活记录版本；激活Skill按需进入后续任务上下文。Fake专项测试不当作真实模型进化效果。当前仅分析，不实现新的进化代码，不再追加付费批次。
+
+## 2026-12-15：12例/24次对照已完成，验收未通过
+
+批次results/feedback-effect-20261214T232411Z已24/24结束，summary.json、VERDICT.json齐全，源码摘要一致；不再有该批运行进程。dynamic报告12/12、联合8/12（66.67%）、437请求、已知4706316Token；feedback报告9/12、联合6/12（50%）、361请求、已知3672525Token。两组都有usage不完整，已知Token不是完整总量。配对胜0/负2，准确率/资源验收均false，accepted=false；不得把少请求或少已知Token包装为提升。
+
+失败全部保留：feedback trainticket/runtime/76及boutique/startup/54模型请求超时，前者还重复出现失败任务不允许evidence_sufficient关闭的校验错误；trainticket/performance/42为finish_reason=length，8192输出Token触顶、无报告工具调用。后者不是超时。单次请求配置60秒与600秒全任务限制独立；当前不修改或重跑。详情批次RESULT.md；24会话只读审查harness_audit.json，六类Harness无源/重复执行指标合计全0（仅记录范围，不排除模型语义重复）。
+
+用户最新要求等既有批次跑完后观察、先看EvoAgent；因此未启动任何新付费批次，也未实现或激活新的Skill演化。只读源码结论已写docs/EVOAGENT_EVOLUTION_REVIEW.md，修改仅实验/设计说明文档；EvoAgent项目未修改、其测试未执行。
+
+## 2026-12-15：用户授权实现Skill进化并验证效果
+
+借鉴EvoAgent，完善EvolutionEngine候选输入（真实诊断观测、任务回执、当前Skill），submit_candidate作为终止工具；新增可信replay门禁，支持逐例质量不退步时以模型请求数降低>=5%作为激活依据，验证和独立确认两部分都需有收益。保存实际磁盘基线正文，避免空模板伪基线；支持回滚到已有基线或撤销首个激活指针恢复磁盘Skill，历史内容不删除。RunConfig新增explicit_feedback可独立控制，技能实验两组都mode=evolved且explicit_feedback=false，只改变Skill内容。默认诊断的600秒、无限累计Token/调用/Agent步数不改。
+
+新增测试覆盖资源门禁不能接受失败/质量回退、实际磁盘基线、确认门禁、回滚和技能模式关闭显式自反馈。初版152 passed。
+
+首个候选results/skill-evolution-20261215T025628Z虽生成成功，却含“子任务查询轮次上限”，与用户无限模式冲突，已人工中止并标记候选rejected，PRECHECK_REJECTED.json保留全部记录：生成1请求/30077Token；首个baseline已完成30请求/291388Token；候选仅启动1个未完成请求（无工具/报告，usage不完整）后取消，没有候选评分。没有根据验证成绩改写候选。预检应在任何付费回放前完成，本次改为生成/预检与回放分两阶段。
+
+已把禁止新增固定次数/轮数/Token限额写入Evolution提示及提交口的可恢复策略校验；保存策略拒绝记录，不允许用新增限额制造资源提升。此校验为保守关键词规则，并非完整语义安全证明。153 passed、Ruff通过。
+
+重新生成候选目录results/skill-evolution-20261215T030010Z；只使用相同6条积累轨迹，不输入中止批次的验证成绩或答案。预定8个既有validation案例分4验证+4确认，最终test集未使用。生成成本独立记录；两组同模型、请求超时120/子任务180/总600秒、SDK retries=0、无SDK显式输出cap（提供方仍可有自身默认限制），都关闭任务内显式反馈。新候选先生成READY，再人工阅读及策略校验后运行scripts/replay_skill_candidate.py，不因验证成绩重新生成或替换案例。结束前不能宣称提升。
+
+### Skill回放遇到连接故障，保留拒绝记录后做传输隔离重测
+
+合法候选030010Z完成16次回放但均失败：第一基线31模型请求/已知294366Token后connection_error，后续15次首请求connection_error、无诊断工具；两组门禁均incomplete_report，候选rejected。不可作资源效果结论。公开HTTP与SDK模型元数据随后成功，最小生成探针也成功（45Token，network_probe.json单列）；未识别故障根因，不声称余额问题。
+
+新批skill-replay-20261215T031633Z保持候选正文/摘要、6条训练来源与8案例完全不变，没有重新生成候选或喂验证成绩。新数据库只读复制来源，保留旧批全部失败；每次诊断独立SDK客户端、零隐式重试，若connection_error导致诊断失败则中止后续，避免16次连错。候选仍未激活，需两部分门禁通过。当前正在运行，不宣称收益。
+
+实现/数据/成本/故障记录说明docs/SKILL_EVOLUTION_V1.md。未修改EvoAgent源码；首次153测试与Ruff通过。未改默认诊断的超时或资源偏好，实验配置单独记录。临时caffeinate只在本批进程期间防止自动闲置睡眠，进程结束释放。
+
+### Skill恢复批完成记录，但额度耗尽，未证明提升
+
+skill-replay-20261215T031633Z全16次记录齐全，只有5份报告：前两对均正确（runtime/77旧41请求/新43，runtime/6旧17/新37），候选在这两例合计80请求、旧58，尚未显示节省；第3例旧39请求正确，候选10请求后失败。后续首请求失败。
+
+只读事件核查：13个provider_http_error HTTP402，另有1个522与2个timeout，不能全部混为一个错误。DeepSeek官方 https://api-docs.deepseek.com/quick_start/error_codes/ 已核对402为Insufficient Balance（余额不足）；当前阻塞是额度，不是401密钥错误。没有再做真实请求探针或追加批次，进程与临时caffeinate已结束。
+
+两组门禁均incomplete_report，accepted=false；实验数据库候选rejected、未激活。合法候选生成1请求/26855Token，单列学习成本。全部历史候选与故障保存；REPORT.md和harness_audit.json已生成，执行审查六类指标合计全0（范围受已记录事件限制）。不能把失败后低用量当成收益。
+
+新增确认集退化必须拒绝的集成测试，最后全量154 passed、Ruff/diff通过。真实失败后进一步完善回放脚本：连接错误或HTTP401/402/403/429导致诊断失败时立即中止后续，避免再发一串无效请求；该修改只作静态检查，未再次真实执行。
+
+恢复入口：需要用户恢复API额度。沿用030010Z生成的相同候选，不依据验证成绩重生成。保留031633Z已完成的两对不利请求结果并纳入后续汇总，不重跑挑最好；未完成配对需新评测记录，不能修改旧rejected历史来假装通过。默认生产数据库未激活该候选。实现文档docs/SKILL_EVOLUTION_V1.md；当前状态是实现与Mock门禁验证完成、真实提升未证明且实验受额度阻塞。
+
+## 2026-12-15：按用户要求改为EvoAgent式局部更新
+
+用户明确改为局部更新。本轮仅实现/验证本地流程，未调用真实模型、未追加付费实验。旧版本、旧整篇候选和实验记录全部保留，原skills目录文件未改。
+
+新增evolution/patches.py：LocalCandidate只接受已存在Skill名、基线SHA256和最多3项add/remove，不再接收整篇Markdown。add以rule_id及实际积累会话单行观测原文作为来源，附适用条件/操作经验/验证条件，程序渲染标记经验块；原正文与frontmatter保持原样。重复ID不追加；remove需evaluation.feedback中对应rule_id的明确false_positive记录，只能删标记块，不把低分或任务内反驳当成规则误报。移除可恢复原字节内容。生成结果保留原基线正文/摘要、父版本、变更、来源及diff。
+
+EvolutionEngine改用结构化局部变更工具，程序验证引用原文确实存在于本批实际诊断观测，候选仍不激活；验证开始及提交激活前都检查基线摘要，拒绝覆盖用户中途新修改。MockModel协议同步，旧的独立验证/确认、激活/回滚路径保持。SkillStore低层仍保存完整渲染结果以支持版本回放；不代表模型仍能重写全篇。
+
+全量163 passed（真实执行），Ruff与git diff --check通过。新增回归覆盖原文/元数据保留、精确追加与移除、防重、伪造/跨批次引用、整篇替换/标记注入/固定次数限制拒绝、误报确认路径、无确认不删除、基线变化不付费回放及评测期间漂移不激活。
+
+纯Mock可审阅结果results/local-skill-update-mock-20261215T034734Z：BASELINE_SKILL.md、CANDIDATE_SKILL.md、changes.diff、provenance.json；base_preserved=true，候选status=candidate、active=0，不是性能提升证据。当前说明在docs/SKILL_EVOLUTION_V1.md顶部，历史全篇试点明确标为历史。真实模型仍受既有402余额问题阻塞，没有再次探测或扣费。
+
+## 2026-12-15：用户暂停——漏检驱动改造尚未验收（最新恢复入口）
+
+按用户“先暂停”停止本轮开发，不自动恢复、不启动新测试或真实API。本轮全部为本地修改/Mock，未消耗真实API；旧实验、原Skill与其他用户修改保留，未提交/推送。
+
+当前在做的目标是“上次漏检 → 确认原因与可获取证据 → 针对性局部规则 → 不同案例同类故障旧未发现/新发现”，不是追加通用指导或仅减少请求。新增evolution/learning.py：人工/可信评测确认的missed_issue需给问题族、漏检类型/原因、补查动作、单行实际观测原文；可引用同一个积累案例的复核会话，拒绝验证/测试来源、执行失败、不可获取/伪造证据。反馈单独追加learning_feedback表，不覆盖原始会话/评分。CLI新增learning-feedback SESSION --file JSON（不调用模型）。
+
+EvolutionEngine已改为无确认漏检/可处理误报则不调用模型；新增规则要求feedback_id绑定确认漏检，保留局部add/remove；新候选update_mode=missed_issue_patch_v2、objective=missed_issue_transfer，保存原因/问题族/反馈映射。已激活反馈不重复学习。移除误报块维护路径仍保留。Mock来源改为真正输出unknown的合成旧版，再显式确认其漏检，不把正确任务伪装成漏检。
+
+replay.py新增transfer_gate：新补漏候选不能仅靠请求减少激活；验证和独立确认各需同一学习问题族的旧0/新1案例，并不允许其他案例退步。问题族由可信评测提供，不能由Evolution模型随意声称。legacy历史候选原门禁保留。旧标量validate对v2拒绝，CLI validate-skill新增v2回放分支/confirmation-ids，评测评分仍按原component/fault_type精确比较，不放宽匹配。脚本回放记录补problem_family；旧全量自动选例脚本缺少确认反馈时不调用模型，并复制已有人工反馈表。
+
+注意：本轮改造还没有完成验收。最近专项测试为21 passed / 1 failed：tests/test_missed_issue_learning.py缺少DatasetSplits导入，导致test_learning_feedback_must_be_bound_and_learned_once_only_after_activation出现NameError。已知但用户暂停后未继续修复或运行测试。前一版本163项全量通过不等于当前新改造通过；当前不能声称已验证进化效果。
+
+恢复时：先git status，补上述缺失导入，重新运行新增学习信号/既有局部更新专项与全量测试，检查CLI/schema兼容。还需完成“Skill确实改变新任务取证行为”的合成Runtime迁移测试：不同服务/端口的同类探针故障，旧版未定位，新版按新增规则取证定位，正常协议反例不误报；要明确这是Mock接线验证，不是真实模型性能证据。此前已写的静态门禁测试不能替代该运行时行为验证。
+
+本轮说明文档尚未整体更新到v2语义，README/docs/SKILL_EVOLUTION_V1.md顶部仍主要描述v1局部更新；完成测试后需要补漏检反馈JSON示例、CLI入口与新发现门禁。真实验证仍受既有DeepSeek402余额不足阻塞，用户恢复额度前不探测/不重跑，旧失败和不利配对不得删除或替换。
+
+
+## 2026-12-15：恢复并完成漏检闭环；用户指定无Skill新建、相关Skill追加
+
+用户继续后修复上一节缺失DatasetSplits导入。新增learning/patch/replay专项、合成Runtime迁移、Skill新建回归验收已完成。本轮没有真实API请求，没有修改/删除旧实验或内置Skill，未提交/推送。
+
+最新行为：Evolution根据当前Skill目录和正文判断相关性；相关则局部追加，缺少则提交新skill_name、kind、description与base_digest=null。LocalCandidate禁止更新已有Skill元数据；新建也必须有已确认漏检ID、同批次实际观测证据、适用条件/检查/判定依据。程序渲染SKILL.md候选，只有独立验证和确认通过才激活。来源信号单独存储，生成及回放都核对可信记录；无信号不调用Evolution模型。基线漂移/新名称被占用在付费回放前拒绝；首次新建可回滚至不存在该Skill。
+
+合成Runtime演示同时验证两条路径：results/mock-skill-transfer-20261215T043427Z（追加）、results/mock-skill-transfer-20261215T043439136099Z（新建）。旧任务仅读运行状态而漏检，同积累案例人工复核通过工具取得HTTP探针指向gRPC监听的证据，形成针对性补查规则；不同服务/端口的两例同类故障旧版unknown、新版取证识别；两例正常协议未误判，激活后后续任务加载生效。诊断和进化模型均为显式脚本模型，仅证明Runtime取证链/版本门禁接通，不是真实模型或Benchmark效果。演示默认时间戳已细化至微秒，避免同秒新建目录冲突；冲突时拒绝覆盖原目录。
+
+新增tests/test_skill_creation.py、tests/test_skill_transfer_runtime.py；本轮全量实际182 passed（2.11s），Ruff check全部通过，78个Python文件format检查通过，git diff --check通过。覆盖新建/追加、元数据与原文保留、假反馈/观测拒绝、未完成报告拒绝、独立迁移/反例/确认集门禁、反馈去重、基线漂移和新建回滚。测试临时路径显式放results/test-tmp。
+
+文档更新README、docs/SKILL_EVOLUTION_V1.md；新增configs/missed-issue.example.json。学习反馈CLI先录入可信漏检，再evolve（同案例复核存在时传入两个会话），validate-skill执行独立验证/确认。新补漏候选仅节省请求不能过门禁，需要同族旧未发现/新发现；历史候选规则保留。
+
+用户要求今天看到进化效果。已通过异步问题请求确认是否恢复DeepSeek额度并授权小批真实对照，目前未收到答复；AGENTS.md默认Mock且不擅自付费。此前真实HTTP402阻塞仍以历史记录为依据，本轮没有重探测。只读核对历史积累集中确有节点丢包、Pod网络延迟、命名空间配额、网关误路由漏检，但尚未据此宣称新Skill有真实收益。下一步在额度及授权确认后：只用积累任务真实可得观测确认原因→生成新建/追加候选→冻结独立同族案例及反例→同配置前后对照，完整保留失败/不利结果及生成成本；不能把本轮合成成功或旧失败后低请求数算作真实提升。
+
+
+## 2026-12-15：用户恢复API额度并明确授权真实Skill前后对照（进行中）
+
+用户明确回复额度已恢复，要求先跑一些真实数据、凝练/更新Skill后再跑同批数据，对比时间/正确率/Token，并将每版持久化。因此本批已获真实付费运行授权，无需再次确认。新增scripts/skill_learning_trial.py，命令python -u -m scripts.skill_learning_trial；默认仅固定3例，不全量运行。独立会话73581，结果results/skill-learning-20261215T044123505897Z。
+
+固定历史积累案例：boutique/admission/54、trainticket/service/17、trainticket/performance/42；根据此前暴露缺陷选取的专项子集，不是代表性随机抽样。两组evolved模式、explicit_feedback=false，总600s/worker180s，请求120s、SDK零重试，max_agents4/concurrency2；Token/调用/轮数不限。只隔离Skill变化。先三例基线；对完成但错判的任务做一次离线复核，复核模型只见旧报告及实际诊断观测，不见标准答案，可使用官方只读工具补查。同族匹配由可信评测模块在复核结束后检查，观测原文在真实source/review事件中校验，通过才写学习反馈。
+
+随后统一Runtime的EvolutionEngine生成新建/追加候选；候选正文不带实例原文/答案、保留局部diff。对同一积累案例显式override回放；同案例复测不是独立迁移验证，本批候选保持candidate、不自动激活。versions/v0保存原技能，versions/vN保存每版SKILL.md、version.json（来源/hash/diff等）、changes.diff；SQLite逐事件落盘。plan.json/source.zip冻结配置与核心源码，environment_manifest.json记录三例tool_cache摘要。学习复核和生成成本单列；原实验不覆盖。
+
+每例run-N.json、progress.json及时保存；结束RESULT.json包含前后正确率、时间/Token/模型/工具总量、节省比例、完成情况及学习会话。401/402/403/429或连接失败记录后中止，不隐式重试。还没有本批完整结论，不能把运行中状态说成改善。首例baseline报告完成但joint0，103.75s/242475Token/31模型请求，结果已落盘。
+
+
+### 本批中断恢复与用户对纠错监督的澄清
+
+第二例诊断已completed，但官方process-label/trainticket/service/17/milestone.json中里程碑缺description，官方schema.from_dict触发KeyError，原进程73581已退出。原始第二例报告118.30s/444773Token/38调用完整在SQLite，无需付费重跑。专项脚本新增score_run：优先原官方评测，若过程标注缺字段，则明确process=null/process_evaluation_error，组件/类型/联合分仍按原reference严格exact-match，不改正确率判定。没有修改官方仓库或核心诊断代码。
+
+用户提醒EvoAgent反馈驱动并要求以效果为目标。实际再读EvoAgent service.py:record_feedback、evolution_v2.py:RootCauseEvolutionGenerator.generate、skill_evolution.py:auto_propose：存finding/note；LLM分析反馈；Skill自动路径是missed_issue加块/false_positive删块，不是固定自动传整份旧答案和标准答案。OpsPilot按用户当前意图补充积累纠错监督：离线复核输入旧报告+可信评测正确component/fault_type+实际观测，标答案不当观测证据，仍需真实原文支撑；积累集允许该纠错，不向正式诊断/验证/最终测试提示注入答案。
+
+新增--resume仅恢复学习开始前中断：校验核心source_hash未变，加载已有run记录、从SQLite恢复完成但没汇总的第二例，跳过已付费基线，不重新执行。保留原plan.json/source.zip/INTERRUPTED.json，追加resume-时间.json和resume-source-时间.zip说明过程评分容错及离线纠错提示的变更；诊断核心与配置不变。新进程19207已启动，RECOVERED_WITHOUT_MODEL_CALL trainticket/service/17，继续第三例。学习提示调整发生在任何进化/候选产生之前，不是根据候选对照结果调参。当前两例基线均joint0。
+
+
+### 真实发现：候选未被选择，停止无效对照并修复真实加载链
+
+原批V1生成成功（diagnostic-evidence，追加网关路由/延迟判别/服务配额三块，原正文未改，版本1 candidate），已保存versions/v1。首个候选回放boutique/admission/54仍joint0，54.89s/177190Token/24模型请求；查真实spawn_agent参数发现两个Worker均没有skills，实际完全未读候选正文。不能把这次耗时/Token下降算成Skill收益。第二个候选案例运行中，已对确切本批PID57670发SIGINT停止；CancelledError和实际用量在原SQLite保留。原第三例基线完成joint0，161.49s/539312Token/39模型请求；原三例总383.54s/1226560Token/108请求/joint0。原失效实验及所有花费不删除、不伪装成功。
+
+修复Master创建协议：有诊断Skill目录时spawn schema显式要求skills；空列表须写skill_skip_reason，否则程序拒绝无意识遗漏。由Master按任务选择，不固定专业角色、不自动塞全部Skill。加载正文注入Worker system prompt，追加skills_loaded事件（名称/SHA256/跳过理由/是否实际注入），可验证新版本是否进入真实模型上下文。无Skill目录仍可无技能运行。Mock与相关fixture协议同步，新增test_skill_dispatch.py验证遗漏拒绝、正文真实注入和版本摘要落盘。实际189 passed；并非只验证目录存在。
+
+不能修复Harness后把旧Harness跑的V0作为对照。新增scripts/compare_skill_versions.py：冻结原同一V1（没有重新生成挑更好答案），新目录results/skill-verified-20261215T045756244376Z；新旧两组都用同一修复后Harness和原config，在同三例积累案例逐例交替前后顺序共6次，显式覆盖完整V0/V1技能集合并检查expected_digest实际注入；未用到目标版本就停止且不归因。新进程84958运行中。新库保留V0/V1，source.zip/plan冻结，prior_trial_cost.json保留原批全部会话成本（含中断和失败），原一次性学习成本单列引用，不再生成/复核。
+
+新增scripts/report_skill_trial.py只读JSON生成中文REPORT.md；结束后输出时间、组件/类型/联合正确率、Token、调用、逐例结论和学习开销。当前尚无最终效果结论。正式激活仍需独立验证，三例积累复测不能算泛化证据。
+
+
+### 有效注入对照首对改善；连接故障保留失败、不替换
+
+skill-verified-20261215T045756244376Z首个完整配对boutique/admission/54：旧版joint0、115.915s/330119Token/37请求，V1 joint1、37.364s/121164Token/16请求；分别有3/2个Worker实际注入对应SHA256正文。V1补查resourcequota并定位namespace/boutique的namespace_service_quota_exceeded，首次真实单例改善已观察到，但不能据单例声称总体或泛化显著提升。
+
+第二例V1发生单个llm_failed connection_error（非HTTP402），161.43s/645966已知Token/43请求，status=failed、usage_complete=false。原脚本按约定中断84958。未重跑失败候选；compare_skill_versions.py新增--resume，只跳过已落盘arms（包括失败），继续原顺序中尚未执行的旧版第二例和第三例两组。原plan/源码快照/INTERRUPTED保留，新建resume说明与源码快照。进程75888运行中，启动明确打印3个SKIP_PERSISTED_ARM，无候选重生成、无失败替换、无核心源码修改。整体资源对比将标明用量不完整；不能把失败后的低消耗视为收益。
+
+补充测试：纠错监督在validation/test上调用前就拒绝读取参考答案和调用模型，专项9项通过；目前全量最后189通过，加上新2项待最终全量确认。Ruff全部通过、83文件格式检查通过。学习/候选/旧失效实验花费均保存在两个批次中，最终报告应分开有效完整配对和全体（含失败）描述。
+
+
+## 2026-12-15：真实Skill前后复测结束（当前最新状态）
+
+已完成用户授权的小批真实测试并持久化版本，当前无本轮运行进程，无自动重试/后续付费任务。最终有效对照目录results/skill-verified-20261215T045756244376Z（来源学习/失效原型目录results/skill-learning-20261215T044123505897Z仍完整保留）。同一V1没有重新生成，不用旧Harness基线作对照；新旧均在修复后的相同Harness运行，实际Skill注入摘要已记录。3例均原积累案例，未使用最终测试集，属于同例复测，不是独立泛化结论。
+
+最终指标（失败按0计）：V0组件1/3、类型0/3、联合0/3，报告3/3；V1组件2/3、类型1/3、联合1/3，报告2/3。配额案例旧错新对，网关案例旧错/新连接失败（原失败保留，未重跑），网络延迟案例两版均错判为code_artificial_delay。
+
+配额完整且用量齐全的配对：V0 115.915秒/330119Token/37模型调用/65工具调用；V1 37.364秒/121164Token/16模型调用/35工具调用。V1读到ResourceQuota services 11/11，从app/shippingservice服务DNS症状追到namespace/boutique的namespace_service_quota_exceeded根因。该单例观察到准确性及资源开销改善，不能据此称总体显著收益。
+
+全三例描述性总量：V0 905.495秒/1854486已知Token/168模型调用/305工具调用；V1 411.394秒/1335104已知Token/101模型调用/205工具调用。但V1网关任务连接失败、V0网络延迟子请求用量不完整，双方usage_complete=false，不能据原汇总的28%Token下降/54.6%时间下降宣称整体资源节省。第三例V1反而212.599秒/42模型调用，旧202.727秒/36调用，无改善。
+
+一次性学习（3次纠错复核+1次Evolution）另计：72.703秒/321844Token/15模型调用/27工具调用。原型调试、复核/生成、正式对照共15个不同会话，已知Token下界5176904；存在取消/连接错误/未返回用量，不假称完整账单。旧失效原型与取消请求费用也保留，不隐藏。
+
+持久化：versions/v0保存原技能+METRICS.json；versions/v1保存完整SKILL.md、version.json、provenance.json、changes.diff、METRICS.json；SQLite保存全部版本、会话及事件。最终REPORT.md（中文）、RESULT.json（全体含失败）、COMPLETE_PAIRS.json（完整配对补充，明确排除原因）、metrics.csv、ALL_COSTS.json、prior_trial_cost.json、source/resume源码快照全部已生成。V1 status=candidate，未激活；生产内置skills文件没有被改写。后续激活必须另走独立验证和确认门禁。
+
+最后实际全量191 passed（2.29s），Ruff检查通过，83个Python文件格式检查通过，git diff --check通过。核心修复为显式Skill选择及注入审计，已补新回归；离线纠错模型只在accumulation获得正确标签，validation/test在读答案或调用模型前拒绝，已补隔离测试。未提交或推送。
+
+当前缺陷与下一步：网络延迟案例即使加载V1仍将Pod Ready/探针健康间接当成排除网络延迟的理由，并把p50约8秒解释为固定sleep；报告自己承认缺RTT等决定性观测。新增宽尾/网络判别经验未稳定改变最终判断，不能直接把正确标签写成无条件规则。下一阶段可基于该真实失败局部改进验证条件，并对Master重复read_observation/list_agents的无新增信息行为凝练协作经验；仍需保留所有版本和失败，冻结独立验证案例，不用最终测试调规则。当前任务仅已证明三例积累复测中一例起效，不宣称其他两例已解决或系统已普遍提升。
+
+
+## 2026-12-15：导师进展汇报PPT
+
+用户晚19点汇报，要求简单PPT。已制作6页中文可编辑演示稿，包含封面、系统流程、任务内自反馈与跨任务进化、自反馈12例负结果、Skill三例复测（1例改善/1例连接失败/1例仍错）、下一步。来源与口头讲稿写入每页原生备注。在线幻灯片服务准备失败，按技能流程改用随附Artifact Tool本地生成，不安装替代依赖。文件results/advisor-deck-20261215/output/OpsPilot-progress-20261215.pptx；私有构建/渲染/验证在同目录build。6页结构、可编辑表格、中文字体、备注和布局检查通过；逐页预览检查，未声称已在PowerPoint应用中打开。未增加真实模型调用，无提交/推送。
+
+## 2026-12-15：前端完整调试入口与诊断评分
+
+用户要求所有功能均能在网页展示和调试。本次补齐诊断结果卡（组件、原因中英文编码、参考答案、组件/类型/联合匹配、官方过程评测）、历史任务免费补评分与重新评分、调度/权限/工具/提示词/上下文压缩/Skill加载/预算/原始数据调试面板。评分单独追加持久化，不覆盖原始诊断和历史实验结果，过程标注缺字段不再丢失最终答案分数。
+
+新增网页工作流：积累任务漏检复核、人工纠错反馈、局部候选生成、独立验证及核心门禁激活、版本正文/diff/来源/下载/回滚、五模式批量实验、只读本地历史实验档案及原始轨迹、独立验证副本调试、MCP连接配置与只读工具发现。运行配置/数据用途/显式反馈开关及模型请求参数均可网页设置；工作流进度、失败、用量、取消、续跑和导出均持久化。续跑跳过所有已执行步骤（含失败/取消），校验核心代码/实际Skill/模型一致，不隐式重试付费步骤。更多说明见 docs/WEB_CONSOLE.md。
+
+核心调用链：React页面 → /api/sessions 或 /api/jobs → DiagnosisService / review_diagnosis / EvolutionEngine / validate_candidate → 原有 Runtime/Scheduler/ToolRegistry → Sessions/EventStore/JobStore。正式诊断终止后 CloudOpsEvaluator 读取标准答案，EvaluationStore 保存并返回 UI；不向正式 Master/Worker 注入答案。历史档案以 SQLite mode=ro 读取，验证只写新副本。
+
+实际验证：Python全量202 passed（2.67秒）；前端TypeScript/Vite构建通过；Chrome Playwright 4 passed、2 skipped（两条历史固定会话在当前工作库不存在，未付费创建替代）；新增2条浏览器测试重跑通过。浏览器实际确认原 boutique/admission/2 组件app/cartservice、类型missing_service_account均匹配，里程碑3/3；并完成两案例×两模式Mock批量实验、逐例调试及历史版本库轨迹打开。取消/续跑回归确认a完成、b取消后只执行c，a/b不重跑；历史库评分测试确认读取前后原SQLite文件SHA256不变；MCP只读标记测试查出SDK序列化别名差异，已修复并通过。
+
+部署：原8082无活动诊断，备份results/manual-use.sqlite3到results/console-update-20261215T145039/manual-use-before.sqlite3后平滑更新，沿用原库和原模型配置。原始真实任务未重跑，未新增付费API调用。浏览器验收产生的Mock任务明确标为无标准评分。新截图位于results/console-update-20261215T145039；首次截图路径误设为项目同级results，已修正并重跑，误输出文件未删除。
+
+本次新增主要文件：opspilot/api/workflows.py、api/mcp_config.py、evolution/review.py、persistence/evaluations.py、persistence/jobs.py；前端DiagnosisResult/SessionDebug/WorkflowPanel/ModelControls/MCPPanel；tests/test_console_evaluation.py与frontend/tests/debug-workflows.spec.ts。AGENTS.md已记录前端验收原则。无提交/推送。
+
+## 2026-12-15：汇报专项真实扩展实验（运行中）
+
+用户明确要求“多跑点数据用于汇报，主要自反馈和自进化”，本批真实API已授权。新增scripts/report_experiments.py，准备与付费执行分离；批次results/report-experiments-20261215T070946Z，48个预声明诊断步骤（自反馈12案例×2组；冻结Skill V1的12个独立案例×2版本）。模型deepseek-flash；总600秒/Worker180秒/请求120秒/SDK零重试；Token、轮数、模型/工具调用不限；单个诊断任务依次运行，避免并行负载混淆。
+
+来源固定为results/full-benchmark-20261213-v1/plan.json已有448/145/161划分。排除本地历史库中所有已执行case ID后，按公开system/category分层及固定SHA256顺序选择，未使用根因标签或结果挑样本。自反馈每个公开分层1例共12例；Skill取admission/performance/service及trainticket runtime等6层各2例，共12例验证并按层拆6例discovery/6例confirmation。最终测试集不使用。具体ID、顺序、源代码和运行器摘要、快照cache摘要、候选digest与配置均在plan.json运行前冻结。
+
+Skill沿用已由3例积累纠错生成的同一个V1 diagnostic-evidence（0f44b5ed...），没有重生成或根据新增验证结果改写。源库只读复制到新库，原始学习/失败记录保留但不计入本批诊断量；V0完整集合和V1候选正文/diff另存versions。两组记录实际目标Skill注入Worker计数；未注入的案例不得归因于Skill效果。候选不自动激活；验证门禁仅用于报告。
+
+逐步保存run-NNN.json、RESULT.json、REPORT.md、metrics.csv、progress.json与SQLite，保留失败/取消及不完整用量。计算完整资源配对子集，不能用失败的低消耗宣称节省。401/402/403/429和连接失败停止后续付费步骤，不自动重试。恢复会跳过已归档步骤；发现未归档active会话则拒绝调用，要求先从SQLite恢复，避免重复付费。
+
+前端历史实验库新增plan/progress/RESULT/REPORT展示和刷新按钮，浏览器已实际打开本批汇报，未启动额外模型POST。新实验脚本3项Mock回归验证选择、失败不能伪装节省、完整执行与重复启动跳过；全量205 passed（2.54秒），Ruff与91个Python文件格式检查通过。当前真实实验运行中，不能提前声称提升。
+
+### 本批21步后的连接中断与续跑
+
+已保存21/48条真实诊断时，boutique/scheduling/95开启反馈组的一个子Agent出现connection_error；Master仍completed且joint=1，但usage_complete=false。runner按协议停止后续调用。已检查事件、确认源码和运行器摘要及模型未变，并通过无鉴权GET模型服务/models获取HTTP401，证实HTTP连通（未发模型请求）。保存resume-20261215T*.json说明后，手动恢复剩余未执行步骤；启动日志明确21个SKIP，原成功/失败/不完整用量均未重跑、未替换。续跑PID见本批resume-process.json（10096），原进程已退出。计划48次不变。
+
+目前还存在一条600秒超时（boutique/performance/19关闭反馈组），也保留在统计中。阶段性观察：独立Skill案例boutique/admission/48旧版停在Service/DNS症状，V1实际补查ResourceQuota services 11/11并正确定位namespace_service_quota_exceeded，两个Worker实际注入V1摘要。自反馈codedefect/97两组均正确，开启组Token467834→384119、时间135.26→101.18秒；实际源码工具事件1982证实30000次写循环。也有不利例performance/8两组都对但V1耗时84.12→395.17秒，出现11次重复观测读取拒绝。正反案例均写CASE_STUDIES.md，运行中小样本不能提前下总提升结论。
+
+新增只读报告辅助：scripts/audit_report_experiments.py（协议失败、重复读取、压缩、学习成本）；scripts/plot_report_experiments.py（Matplotlib图，使用已有base Python，缓存写results）。它们不参与诊断源摘要、不改变冻结候选；原runner和opspilot源码没有中途修改。
+
+
+## 2026-12-15 最新权威状态：用户暂停，前36次固定汇总
+
+用户要求“先暂停，就跑36个，已经跑的记录，下次不要重复”。对确切runner PID10096发SIGINT，进程已退出，实验库running/queued为0，无新的付费调用。收到指令时37条已归档，第38条trainticket/runtime/9关闭组在运行；38已取消，实际400.81秒/78模型请求/925512已知Token（usage_complete=false），从SQLite免费恢复为run-038.json。第37条开启组completed但joint0。两条额外记录单独EXTRA_RUNS.json，不纳入用户要求的36次效果统计，实际费用全部保留。
+
+主报告REPORT.md、SNAPSHOT-036.md/json/csv固定前36次，即自反馈9个配对+Skill9个配对。自反馈组件6/9→6/9、类型/联合6/9→5/9，报告8/9→8/9；完整资源配对子集6例Token2397383→1490175（减少37.8%），时间813.30→544.59秒（减少33.0%），模型请求231→159（减少31.2%）。整体正确率下降，不能只凭子集省资源称整体提升。
+
+Skill V0组件8/9、类型/联合7/9；V1组件/类型/联合6/9，报告两组9/9。1例改善、2例退步；Token4196743→4197291近乎持平（+0.013%），耗时1521.45→1733.55秒（+13.9%），模型请求391→373（-4.6%）。V1保持候选、未激活。这批尚未证明整体效果提升，不能继续使用前24次V1=100%的阶段结果替代36次汇总。
+
+全部38条的RESULT.json/metrics.csv、ALL_COSTS.json保留完整实际尝试；主comparisons明确first36_only。SKIP_MANIFEST.json列38条需跳过（含失败/超时/取消）和原计划剩余10条，STOP阻止启动新调用，USER_PAUSE.json明确restart_authorized=false。下一次用户明确继续才恢复，不默认重跑原案例。若核心代码/模型/Skill改过，须新批次且不能混接旧配对；历史36/24快照不可覆盖。
+
+新增配额专项scripts/quota_skill_trial.py与test_quota_skill_trial.py（Mock闭环1 passed，无API费用）仍未付费执行。prepare核对发现固定验证集该类只有admission/49和48，48已经执行，无法满足两个从未执行新例；程序在创建批次/模型调用前拒绝。未放宽划分、未挪用最终测试，用户暂停后不继续此准备。
+
+后续交接先看本段与AGENTS.md暂停状态，不要根据旧“运行中”段落重启。网页8082仍可读本批报告与轨迹，服务本身保留，不自动发模型调用。
+
+
+## 2026-12-15：桌面汇报PPT已按前36次数据更新
+
+用户明确要求编辑桌面既有OpsPilot-progress-20261215.pptx。该文件与原输出SHA256一致，未发现用户额外保存修改。按演示文稿技能本地导入后定点编辑，保留6页、封面/流程/机制前三页视觉完全一致；第4页更新为自反馈6完整配对子集Token/耗时/模型请求分别减少37.8%/33.0%/31.2%，同时显示全9例联合66.7%对55.6%；第5页展示独立配额案例旧错新对，同时显示整批7/9对6/9和1改善2退步、V1未激活；第6页更新报告协议、Skill适用范围及不重复续跑计划。原生表格、字体、布局、页码保留，讲稿和来源写入原生备注。
+
+工作与备份均在results/advisor-update-20261215T171329，原版original-desktop.pptx；最终项目副本output/OpsPilot-progress-20261215-updated.pptx，验证后复制回用户指定桌面原路径。6页文件结构、原生表格、字体和备注检查通过，重新导入最终文件逐页渲染与已检查预览一致。未声称在PowerPoint原生应用打开。最终桌面SHA256见delivery.json。编辑未恢复任何真实模型实验，STOP与暂停状态继续有效。

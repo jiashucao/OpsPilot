@@ -226,7 +226,7 @@ async def test_master_shared_view_deduplicates_cached_observations():
     await master.scheduler.close()
 
 
-async def test_report_phase_hides_reading_and_expansion_tools():
+async def test_report_phase_keeps_feedback_closure_and_hides_expansion():
     from opspilot.orchestration.master import Master
 
     budget = Budget(max_tokens=100)
@@ -236,6 +236,7 @@ async def test_report_phase_hides_reading_and_expansion_tools():
     assert set(master.available_tools()) == {
         "wait_agents",
         "submit_feedback",
+        "close_feedback",
         "finish_diagnosis",
         "cancel_task",
         "terminate_agent",

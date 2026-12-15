@@ -50,9 +50,10 @@ async def test_all_feedback_states_preserve_expected_and_actual(status, state):
 )
 async def test_execution_failure_cannot_be_treated_as_semantic_evidence(status):
     controller = FeedbackController()
-    with pytest.raises(ValueError):
-        controller.submit(await completed_worker("failed"), status, "反思", "重试")
-    assert controller.history == []
+    item = controller.submit(await completed_worker("failed"), status, "反思", "重试")
+    assert item["status"] == "EXECUTION_FAILED"
+    assert item["requested_status"] == status.value
+    assert item["action_state"] == "pending"
 
 
 async def test_disabled_controller_rejects_feedback():
@@ -74,6 +75,7 @@ class ReplanningModel:
                     "system_prompt": "获取观测并返回",
                     "task": "核查 CPU 指标",
                     "tools": ["query_metrics", "query_logs"],
+                    "skills": ["diagnostic-evidence"],
                     "hypothesis": "CPU 饱和",
                     "expectation": "CPU 超过 90%",
                 },
@@ -115,9 +117,12 @@ class ReplanningModel:
 
     async def chat(self, messages, tools=None):
         await asyncio.sleep(0)
-        names = {tool["function"]["name"] for tool in tools or []}
         observations = [message for message in messages if message["role"] == "tool"]
-        if "spawn_agent" in names:
+        if any(
+            "你是微服务诊断 Master" in m.get("content", "")
+            for m in messages
+            if m["role"] == "system"
+        ):
             if not observations:
                 self._master_step = 0
             index = self._master_step

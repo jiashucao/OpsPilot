@@ -35,7 +35,11 @@ class MockModel:
         await asyncio.sleep(0)  # Mock 网络调用让出事件循环，便于观察真实异步调度。
         names = {t["function"]["name"] for t in tools or []}
         outputs = [m for m in messages if m["role"] == "tool"]
-        if "spawn_agent" in names:
+        if any(
+            "你是微服务诊断 Master" in m.get("content", "")
+            for m in messages
+            if m["role"] == "system"
+        ):
             actions = [
                 (
                     "spawn_agent",
@@ -56,13 +60,16 @@ class MockModel:
                         "system_prompt": "验证日志证据",
                         "task": "检查获取连接超时日志",
                         "tools": ["query_logs"],
+                        "skills": ["diagnostic-evidence"],
                         "hypothesis": "连接池耗尽",
                         "expectation": "出现获取连接超时",
                     },
                 ),
                 ("wait_agents", {"agent_ids": ["metric-observer", "log-observer"]}),
             ]
-            if "submit_feedback" in names:
+            if any(
+                "自反馈执行协议" in m.get("content", "") for m in messages if m["role"] == "system"
+            ):
                 for name in ["metric-observer", "log-observer"]:
                     actions.append(
                         (
@@ -85,15 +92,53 @@ class MockModel:
                 return response(name=name, arguments=args)
             return response("合成演示诊断完成")
         if "submit_candidate" in names:
-            if not outputs:
+            context = next(
+                json.loads(m["content"])
+                for m in messages
+                if m["role"] == "user"
+                and m.get("content", "").lstrip().startswith("{")
+                and '"current_skills"' in m["content"]
+            )
+            skill = next(
+                (s for s in context["current_skills"] if s["name"] == "collaboration-evidence"),
+                None,
+            )
+            signal = (
+                context["confirmed_missed_issues"][0]
+                if context.get("confirmed_missed_issues")
+                else None
+            )
+            if not outputs and signal:
                 return response(
                     name="submit_candidate",
                     arguments={
-                        "markdown": "---\nname: learned-evidence\ndescription: 核验连接池证据\nkind: diagnostic\n---\n"
-                        "结合连接利用率与连接超时日志验证连接池假设；证据不一致时继续排查。"
+                        "skill_name": "collaboration-evidence",
+                        "base_digest": skill["base_digest"] if skill else None,
+                        **(
+                            {}
+                            if skill
+                            else {
+                                "kind": "collaboration",
+                                "description": "连接池问题的协作核验经验",
+                            }
+                        ),
+                        "changes": [
+                            {
+                                "action": "add",
+                                "rule_id": "POOL-CROSS-CHECK",
+                                "source_sessions": sorted(
+                                    {signal["source_session_id"], signal["observation_session_id"]}
+                                ),
+                                "feedback_id": signal["id"],
+                                "evidence": signal["evidence"],
+                                "condition": "出现获取连接超时且连接池利用率达到上限",
+                                "instruction": "对照调用方连接池与数据库容量，避免直接把超时归因于数据库饱和。",
+                                "verification": "连接池指标与连接超时日志相互印证。",
+                            }
+                        ],
                     },
                 )
-            return response("候选已提交，等待独立验证")
+            return response("没有可提交的新局部经验，保留现有技能")
         if not outputs and "query_metrics" in names:
             return response(name="query_metrics", arguments={"service": "checkout"})
         if (

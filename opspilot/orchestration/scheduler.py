@@ -2,7 +2,9 @@
 
 import asyncio
 import json
+from copy import deepcopy
 from dataclasses import dataclass
+from uuid import uuid4
 
 from opspilot.harness.agent import AgentSpec, AgentTask, TaskResponse
 from opspilot.harness.context import excerpt
@@ -18,6 +20,7 @@ class Worker:
     expectation: str
     future: asyncio.Task | None = None
     result: dict | None = None
+    attempt_id: str = ""
 
 
 class Scheduler:
@@ -37,6 +40,7 @@ class Scheduler:
         self.active = self.peak = self.created = 0
         self.evidence: list[dict] = []
         self.observations: dict[str, dict] = {}
+        self.attempts: dict[str, dict] = {}
 
     def spawn(self, spec, task, hypothesis="", expectation="", evidence_gap="", reuse_reason=""):
         if spec.name in self.workers or self.created >= self.max_agents:
@@ -103,6 +107,16 @@ class Scheduler:
         self.round_dispatches += 1
 
     def _start(self, worker):
+        worker.attempt_id = uuid4().hex
+        attempt_id = worker.attempt_id
+        self.attempts[attempt_id] = {
+            "attempt_id": attempt_id,
+            "agent_id": worker.spec.name,
+            "task": worker.task.model_dump(),
+            "hypothesis": worker.hypothesis,
+            "expectation": worker.expectation,
+        }
+
         async def execute():
             try:
                 async with self.semaphore:
@@ -193,6 +207,10 @@ class Scheduler:
                 raise
             except Exception:  # noqa: BLE001 - worker 边界隔离，结果交还 Master。
                 worker.result = {"state": "failed", "error": "worker_failed"}
+            finally:
+                if worker.result is not None:
+                    worker.result["attempt_id"] = attempt_id
+                    self.attempts[attempt_id]["observation"] = deepcopy(worker.result)
 
         worker.future = asyncio.create_task(execute(), name=worker.spec.name)
 

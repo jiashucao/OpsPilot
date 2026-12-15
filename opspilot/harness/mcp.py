@@ -35,7 +35,7 @@ class MCPConnection:
             await self.stack.aclose()
             raise
 
-    async def register(self, registry, prefix="mcp_"):
+    async def register(self, registry, prefix="mcp_", *, read_only=False):
         from mcp import types
 
         remote_tools = []
@@ -52,6 +52,28 @@ class MCPConnection:
                 raise ValueError("MCP pagination cursor repeated")
             seen.add(cursor)
         for remote in remote_tools:
+            if read_only:
+                annotations = remote.model_dump(by_alias=True).get("annotations") or {}
+                known_diagnostic = {
+                    "GetResources",
+                    "DescribeResource",
+                    "GetAppYAML",
+                    "GetAlerts",
+                    "GetRecentLogs",
+                    "GetErrorLogs",
+                    "GetServiceDependencies",
+                    "CheckServiceConnectivity",
+                    "CheckNodeServiceStatus",
+                    "GetClusterConfiguration",
+                    "ListCodeFiles",
+                    "ReadCodeFile",
+                    "SearchCode",
+                }
+                if (
+                    annotations.get("readOnlyHint") is not True
+                    and remote.name not in known_diagnostic
+                ):
+                    continue
 
             async def execute(args, tool=remote):
                 values = args.model_dump()

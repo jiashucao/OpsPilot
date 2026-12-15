@@ -1,0 +1,4 @@
+import React from 'react';
+export type ModelOptions={timeout:number;max_retries:number;max_output_tokens:number|null};
+export const defaultModelOptions:ModelOptions={timeout:120,max_retries:0,max_output_tokens:null};
+export default function ModelControls({value,onChange}:{value:ModelOptions;onChange:(v:ModelOptions)=>void}){return <div className="model-controls"><label>单次模型请求超时（秒）<input type="number" min="1" max="3600" value={value.timeout} onChange={e=>onChange({...value,timeout:Number(e.target.value)})}/></label><label>SDK 重试次数<input type="number" min="0" max="10" value={value.max_retries} onChange={e=>onChange({...value,max_retries:Number(e.target.value)})}/></label><label>单次回复 Token 上限<input type="number" min="1" placeholder="不限" value={value.max_output_tokens??''} onChange={e=>onChange({...value,max_output_tokens:e.target.value===''?null:Number(e.target.value)})}/></label></div>;}

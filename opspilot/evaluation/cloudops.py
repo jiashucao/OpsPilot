@@ -29,10 +29,48 @@ class CloudOpsEvaluator:
 
     def evaluate(self, case_id, report, events):
         report = report or {}
-        meta = json.loads((self.case_path("benchmark", case_id) / "metadata.json").read_text())
-        expected = meta["result"]
+        expected = self.reference(case_id)
         component = report.get("component") == expected["fault_object"]
         fault_type = report.get("fault_type") == expected["root_cause"]
+        result = {
+            "status": "completed",
+            "method": "exact_match",
+            "reference": {
+                "component": expected["fault_object"],
+                "fault_type": expected["root_cause"],
+            },
+            "prediction": {
+                "component": report.get("component"),
+                "fault_type": report.get("fault_type"),
+            },
+            "component_accuracy": int(component),
+            "fault_type_accuracy": int(fault_type),
+            "joint_accuracy": int(component and fault_type),
+            "normalized": {
+                "fault_type_accuracy": int(
+                    normalize_fault_type(report.get("fault_type", ""))
+                    == normalize_fault_type(expected["root_cause"])
+                ),
+                "joint_accuracy": int(
+                    component
+                    and normalize_fault_type(report.get("fault_type", ""))
+                    == normalize_fault_type(expected["root_cause"])
+                ),
+            },
+        }
+        try:
+            result["process"] = self._evaluate_process(case_id, events)
+            result["process_status"] = "completed"
+        except (ImportError, OSError, ValueError, KeyError, TypeError):
+            # 过程标注/可选依赖缺失不能吞掉已完成的最终答案评分。
+            result.update(
+                process=None,
+                process_status="unavailable",
+                process_error="process_evaluation_unavailable",
+            )
+        return result
+
+    def _evaluate_process(self, case_id, events):
         schema = official_module(self.root, "agents.cloudops_agent.evaluation_utils.schema")
         evaluator = official_module(self.root, "agents.cloudops_agent.evaluation_utils.evaluator")
         io = official_module(self.root, "agents.cloudops_agent.evaluation_utils.io")
@@ -56,20 +94,4 @@ class CloudOpsEvaluator:
                 )
             )
         process = evaluator.evaluate_trajectory(annotation, trajectory)
-        return {
-            "component_accuracy": int(component),
-            "fault_type_accuracy": int(fault_type),
-            "joint_accuracy": int(component and fault_type),
-            "normalized": {
-                "fault_type_accuracy": int(
-                    normalize_fault_type(report.get("fault_type", ""))
-                    == normalize_fault_type(expected["root_cause"])
-                ),
-                "joint_accuracy": int(
-                    component
-                    and normalize_fault_type(report.get("fault_type", ""))
-                    == normalize_fault_type(expected["root_cause"])
-                ),
-            },
-            "process": asdict(process),
-        }
+        return asdict(process)

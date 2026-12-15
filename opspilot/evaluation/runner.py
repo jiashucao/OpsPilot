@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 
 from opspilot.environments.cloudops import CloudOpsEnvironment
@@ -67,6 +68,45 @@ async def benchmark(args, service, model):
 async def validate_skill(args, service, model):
     splits = DatasetSplits.model_validate_json(Path(args.splits).read_text())
     service.sessions.bind_splits(splits.model_dump())
+
+    version = service.skills.get(args.version)
+    if json.loads(version["provenance"]).get("update_mode") == "missed_issue_patch_v2":
+        from opspilot.evolution.replay import validate_candidate
+
+        confirmation = (
+            getattr(args, "confirmation_ids", None)
+            or splits.validation[len(splits.validation) // 2 :]
+        )
+        evaluator = CloudOpsEvaluator(args.benchmark_root)
+
+        async def replay(case_id, override):
+            row = await service.run(
+                model,
+                CloudOpsEnvironment(args.benchmark_root, case_id, evaluator.query(case_id)),
+                RunConfig(
+                    mode="evolved", explicit_feedback=False, case_id=case_id, split="validation"
+                ),
+                skill_overrides=[override] if override else None,
+            )
+            reference = evaluator.reference(case_id)
+            report = row.get("report") or {}
+            return {
+                "case_id": case_id,
+                "session_id": row["id"],
+                "status": row["status"],
+                "score": int(
+                    report.get("component") == reference["fault_object"]
+                    and report.get("fault_type") == reference["root_cause"]
+                ),
+                "model_calls": row["metrics"]["model_calls"],
+                "metrics": row["metrics"],
+                "problem_family": reference["root_cause"],
+            }
+
+        result = await validate_candidate(
+            EvolutionEngine(service), args.version, splits, replay, confirmation_ids=confirmation
+        )
+        return {"version": args.version, "activated": result["accepted"], **result}
 
     async def evaluate(case_id, override):
         row = await case_run(

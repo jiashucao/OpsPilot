@@ -10,6 +10,19 @@ from pathlib import Path
 import yaml
 
 
+def validate_evolution_policy(markdown):
+    """候选不能用新增调用/轮次限额规避诊断；保留否定此类限额的表述。"""
+    for line in markdown.splitlines():
+        if any(word in line for word in ("不设", "不得", "禁止", "不引入")):
+            continue
+        if (
+            re.search(r"(查询|调用|轮次|轮数|Token|token).{0,16}上限", line)
+            or re.search(r"最多.{0,10}(查询|调用|轮|次)", line)
+            or re.search(r"max_steps\s*[:=]\s*\d", line)
+        ):
+            raise ValueError("Candidate introduces a fixed query/call budget")
+
+
 def parse_skill(markdown):
     if len(markdown.encode()) > 128 * 1024:
         raise ValueError("Skill too large")
@@ -129,6 +142,48 @@ class SkillStore:
             raise ValueError("Cannot activate an unvalidated or rejected version")
         with closing(self.connect()) as db, db:
             db.execute("INSERT OR REPLACE INTO active_skills VALUES(?,?)", (row["name"], version))
+
+    def decide_replay(self, version, *, baseline_version, accepted, evaluation):
+        # 只供可信回放评测器调用，不注册为Evolution工具。
+        with closing(self.connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT * FROM skill_versions WHERE id=?", (version,)).fetchone()
+            if row is None or row["status"] != "candidate":
+                raise ValueError("Only candidates may be evaluated")
+            current = db.execute(
+                "SELECT version FROM active_skills WHERE name=?", (row["name"],)
+            ).fetchone()
+            if (current[0] if current else None) != baseline_version:
+                raise ValueError("Baseline changed; re-evaluate")
+            db.execute(
+                "UPDATE skill_versions SET status=?,evaluation=? WHERE id=?",
+                (
+                    "validated" if accepted else "rejected",
+                    json.dumps(
+                        {**evaluation, "baseline_version": baseline_version}, ensure_ascii=False
+                    ),
+                    version,
+                ),
+            )
+            if accepted:
+                db.execute(
+                    "INSERT OR REPLACE INTO active_skills VALUES(?,?)", (row["name"], version)
+                )
+
+    def rollback_to_baseline(self, version):
+        row = self.get(version)
+        if row["status"] != "validated":
+            raise ValueError("Validated replay version required")
+        evaluation = json.loads(row["evaluation"])
+        if "baseline_version" not in evaluation:
+            raise ValueError("No baseline snapshot")
+        if evaluation["baseline_version"] is not None:
+            self.rollback(evaluation["baseline_version"])
+            return
+        with closing(self.connect()) as db, db:
+            db.execute(
+                "DELETE FROM active_skills WHERE name=? AND version=?", (row["name"], version)
+            )
 
 
 class SkillLoader:

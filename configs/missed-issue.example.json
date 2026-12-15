@@ -1,0 +1,11 @@
+{
+  "confirmed": true,
+  "confirmed_by": "human",
+  "problem_family": "probe_protocol_mismatch",
+  "missed_problem": "探针与监听协议不匹配（示例，需按真实任务填写）",
+  "failure_kind": "missing_check",
+  "failure_reason": "旧任务仅查状态，未检查探针与监听配置",
+  "corrective_check": "核对探针协议与进程监听协议，并用实际观测确认或排除",
+  "evidence": "替换为实际诊断工具输出中的单行原文",
+  "observation_session_id": null
+}

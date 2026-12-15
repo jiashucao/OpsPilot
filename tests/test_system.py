@@ -10,12 +10,14 @@ from opspilot.api.app import create_app
 from opspilot.environments.mock import MockEnvironment
 from opspilot.evaluation.splits import DatasetSplits
 from opspilot.evolution.engine import EvolutionEngine
+from opspilot.evolution.replay import validate_candidate
 from opspilot.evolution.skills import SkillLoader, SkillStore
 from opspilot.feedback.controller import FeedbackStatus
 from opspilot.harness.agent import AgentSpec, AgentTask
 from opspilot.harness.mock_model import MockModel, response
 from opspilot.orchestration.scheduler import Scheduler
 from opspilot.orchestration.service import DiagnosisService, Mode, RunConfig
+from tests.evolution_fixtures import missed_pool_source
 
 
 @pytest.mark.parametrize("mode", list(Mode))
@@ -125,16 +127,24 @@ async def test_evolution_rejects_test_feedback_and_split_overlap(tmp_path):
     run = await service.run(MockModel(), MockEnvironment(), RunConfig(split="test", case_id="x"))
     with pytest.raises(ValueError):
         await EvolutionEngine(service).propose(MockModel(), [run["id"]])
-    accumulation = await service.run(
-        MockModel(), MockEnvironment(), RunConfig(split="accumulation", case_id="a")
-    )
+    accumulation = await missed_pool_source(service)
     candidates = await EvolutionEngine(service).propose(MockModel(), [accumulation["id"]])
     assert candidates and service.skills.active() == []
-    evaluator = AsyncMock(side_effect=[0.0, 1.0])
-    accepted = await EvolutionEngine(service).validate(
-        candidates[0], DatasetSplits(accumulation=["a"], validation=["v"], test=["t"]), evaluator
+    record = lambda score: {
+        "status": "completed",
+        "score": score,
+        "model_calls": 10,
+        "problem_family": "connection_pool_exhaustion",
+    }
+    evaluator = AsyncMock(side_effect=[record(0), record(1), record(1), record(0)])
+    result = await validate_candidate(
+        EvolutionEngine(service),
+        candidates[0],
+        DatasetSplits(accumulation=["a"], validation=["v", "c"], test=["t"]),
+        evaluator,
+        confirmation_ids=["c"],
     )
-    assert accepted and evaluator.await_count == 2
+    assert result["accepted"] and evaluator.await_count == 4
 
 
 def test_api_sessions_events_and_real_disabled(tmp_path):

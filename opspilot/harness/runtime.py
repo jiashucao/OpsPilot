@@ -114,7 +114,11 @@ class AgentRuntime:
                 error,
             )
 
-        record("run_started")
+        record(
+            "run_started",
+            agent_spec=spec.model_dump(mode="json"),
+            task=task.model_dump(mode="json"),
+        )
         try:
             for step in count(1):
                 if spec.max_steps is not None and step > spec.max_steps:

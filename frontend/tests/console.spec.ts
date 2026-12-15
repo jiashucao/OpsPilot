@@ -4,7 +4,7 @@ test('Mock diagnosis, report, trace and history reload',async({page})=>{
  await page.goto('/');
  await expect(page.getByRole('heading',{name:'从故障现象，到证据与根因'})).toBeVisible();
  await page.getByRole('button',{name:'开始诊断'}).click();
- await expect(page.getByRole('heading',{name:'checkout',exact:true})).toBeVisible();
+ await expect(page.getByTestId('diagnosed-component')).toBeVisible();
  await expect(page.getByText('connection_pool_exhaustion',{exact:true})).toBeVisible();
  await page.getByRole('button',{name:'自反馈',exact:true}).click();
  await expect(page.getByText('SUPPORTED',{exact:true}).first()).toBeVisible();
@@ -14,7 +14,7 @@ test('Mock diagnosis, report, trace and history reload',async({page})=>{
  await page.reload();
  await page.locator('.history-item').first().click();
  await page.getByRole('button',{name:'诊断报告',exact:true}).click();
- await expect(page.getByRole('heading',{name:'checkout',exact:true})).toBeVisible();
+ await expect(page.getByTestId('diagnosed-component')).toBeVisible();
  await page.setViewportSize({width:390,height:844});
  await page.screenshot({path:'results/console-mobile.png',fullPage:true});
  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth)).toBeTruthy();
@@ -27,7 +27,7 @@ test('failed historical diagnosis explains budgets and hides raw events by defau
  const failed=rows.find((r:any)=>r.error==='model_budget_exhausted');
  test.skip(!failed,'No saved failed real session; do not create API charges for a UI test');
  await page.goto('/');
- await expect(page.getByLabel('总 Token 预算')).toHaveValue('100000');
+ await expect(page.getByLabel('总 Token 预算')).toHaveValue('');
  await page.getByTestId('session-'+failed.id).click();
  await expect(page.locator('.failure-explanation')).toContainText('预算已耗尽');
  await page.getByRole('button',{name:/执行轨迹/}).click();
@@ -44,7 +44,7 @@ test('successful real-case history shows per-case evaluation without calling mod
  test.skip(response.status()!==200,'Saved real validation session absent');
  await page.goto('/');
  await page.getByTestId('session-'+sid).click();
- await expect(page.locator('.evaluation-result')).toContainText('联合匹配：正确');
- await expect(page.locator('.evaluation-result')).toContainText('过程里程碑：3/3');
+ await expect(page.locator('.diagnosis-result')).toContainText('联合诊断正确');
+ await expect(page.getByLabel('过程评测')).toContainText('3 / 3');
  await page.screenshot({path:'results/cloudops-success.png',fullPage:true});
 });

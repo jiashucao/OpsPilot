@@ -1,6 +1,7 @@
 """本地单用户 API；默认只允许 Mock，真实调用需服务端显式启用。"""
 
 import asyncio
+import hashlib
 import json
 from contextlib import asynccontextmanager
 from functools import lru_cache
@@ -12,12 +13,19 @@ from fastapi.responses import StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
+from opspilot.api.mcp_config import MCPEnvironment, MCPSettings, install_mcp_configuration
+from opspilot.api.workflows import ModelOptions, install_workflows
 from opspilot.environments.cloudops import CloudOpsEnvironment
 from opspilot.environments.mock import MockEnvironment
 from opspilot.evaluation.catalog import case_catalog
+from opspilot.evaluation.cloudops import CloudOpsEvaluator
+from opspilot.evolution.skills import SkillLoader
 from opspilot.harness.llm.client import LLMClient
+from opspilot.harness.mcp import HTTPMCPConnection
 from opspilot.harness.mock_model import MockModel
+from opspilot.harness.tools import ToolRegistry
 from opspilot.orchestration.service import DiagnosisService, RunConfig
+from opspilot.persistence.evaluations import EvaluationStore
 
 
 class StartRequest(BaseModel):
@@ -25,17 +33,22 @@ class StartRequest(BaseModel):
     config: RunConfig = Field(default_factory=RunConfig)
     backend: str = "mock"
     environment: str = "mock"
+    model_options: ModelOptions = Field(default_factory=ModelOptions)
 
 
 def create_app(db="results/opspilot.sqlite3", *, allow_real=False, benchmark_root=None):
     service = DiagnosisService(db)
+    evaluations = EvaluationStore(db)
+    mcp_settings = MCPSettings(db)
     tasks = {}
+    evaluation_locks = {}
 
     @asynccontextmanager
     async def lifespan(app):
         for row in service.sessions.list():
             if row["status"] in {"running", "queued"}:
                 service.sessions.put(row["id"], "interrupted", {**row, "error": "server_restarted"})
+        app.state.jobs.interrupt_pending()
         yield
         for task in tasks.values():
             task.cancel()
@@ -50,9 +63,68 @@ def create_app(db="results/opspilot.sqlite3", *, allow_real=False, benchmark_roo
         except KeyError as exc:
             raise HTTPException(404, "Session not found") from exc
 
+    async def evaluated_session(sid, *, force=False):
+        row = get_session(sid)
+        if row["status"] in {"running", "queued"}:
+            if force:
+                raise HTTPException(409, "Diagnosis must finish before evaluation")
+            return row
+        if row.get("environment") != "CloudOpsEnvironment":
+            return {
+                **row,
+                "evaluation": {"status": "not_applicable", "reason": "no_benchmark_reference"},
+            }
+        if not benchmark_root:
+            return {
+                **row,
+                "evaluation": {"status": "unavailable", "error": "benchmark_not_configured"},
+            }
+        lock = evaluation_locks.setdefault(sid, asyncio.Lock())
+        async with lock:
+            row = get_session(sid)
+            digest = hashlib.sha256(
+                json.dumps(
+                    {
+                        "case_id": row["config"]["case_id"],
+                        "status": row["status"],
+                        "report": row.get("report"),
+                    },
+                    sort_keys=True,
+                    ensure_ascii=False,
+                ).encode()
+            ).hexdigest()
+            evaluation = None if force else evaluations.latest(sid, digest)
+            if evaluation is None:
+                try:
+                    evaluation = await asyncio.to_thread(
+                        CloudOpsEvaluator(benchmark_root).evaluate,
+                        row["config"]["case_id"],
+                        row.get("report"),
+                        service.events.session_events(sid),
+                    )
+                except Exception:  # noqa: BLE001 - 本地评分失败独立于诊断，且不输出底层异常。
+                    evaluation = {
+                        "status": "unavailable",
+                        "error": "benchmark_evaluation_unavailable",
+                    }
+                evaluation = evaluations.append(sid, digest, evaluation)
+            return {**row, "evaluation": evaluation}
+
     @app.get("/api/capabilities")
     async def capabilities():
-        return {"allow_real": allow_real, "cloudops": benchmark_root is not None}
+        return {
+            "allow_real": allow_real,
+            "cloudops": benchmark_root is not None,
+            "features": {
+                "evaluation": True,
+                "review": True,
+                "evolution": True,
+                "validation": True,
+                "benchmark": True,
+                "debug": True,
+                "mcp": True,
+            },
+        }
 
     @lru_cache(maxsize=1)
     def catalog():
@@ -86,6 +158,17 @@ def create_app(db="results/opspilot.sqlite3", *, allow_real=False, benchmark_roo
 
     @app.get("/api/environment")
     async def environment_info(kind: str = "mock", case_id: str = ""):
+        if kind == "mcp":
+            config = mcp_settings.get()
+            return {
+                "name": "本机MCP诊断服务",
+                "source": config.get("url") or "未配置，请在页面输入本机/mcp地址",
+                "namespace": "MCP环境",
+                "services": [],
+                "tools": config.get("tools", []),
+                "case": None,
+                "files": [],
+            }
         if kind == "mock":
             env = MockEnvironment()
             return {
@@ -130,32 +213,66 @@ def create_app(db="results/opspilot.sqlite3", *, allow_real=False, benchmark_roo
 
     @app.get("/api/sessions")
     async def sessions():
-        return service.sessions.list()
+        # 历史列表仅取已保存评分，不批量重算全部案例。
+        rows = service.sessions.list()
+        for row in rows:
+            digest = hashlib.sha256(
+                json.dumps(
+                    {
+                        "case_id": row["config"].get("case_id"),
+                        "status": row["status"],
+                        "report": row.get("report"),
+                    },
+                    sort_keys=True,
+                    ensure_ascii=False,
+                ).encode()
+            ).hexdigest()
+            cached = evaluations.latest(row["id"], digest)
+            if cached is not None:
+                row["evaluation"] = cached
+        return rows
 
     @app.get("/api/sessions/{sid}")
     async def session(sid: str):
-        return get_session(sid)
+        return await evaluated_session(sid)
+
+    @app.post("/api/sessions/{sid}/evaluate")
+    async def evaluate(sid: str):
+        # 只读快照和本地评分，不调用模型、不重跑诊断。
+        return await evaluated_session(sid, force=True)
 
     @app.post("/api/sessions", status_code=202)
     async def start(body: StartRequest):
-        if body.backend not in {"mock", "real"} or body.environment not in {"mock", "cloudops"}:
+        if body.backend not in {"mock", "real"} or body.environment not in {
+            "mock",
+            "cloudops",
+            "mcp",
+        }:
             raise HTTPException(422, "Unknown backend/environment")
         if body.backend == "real" and not allow_real:
             raise HTTPException(403, "Real API disabled by server")
         if body.environment == "cloudops" and (not benchmark_root or body.backend != "real"):
             raise HTTPException(422, "CloudOps requires configured root and real backend")
+        mcp_url = mcp_settings.get()["url"]
+        if body.environment == "mcp" and (not mcp_url or body.backend != "real"):
+            raise HTTPException(422, "MCP需要先在前端配置本机服务并选择真实模型。")
         try:
             environment = (
-                MockEnvironment()
-                if body.environment == "mock"
-                else CloudOpsEnvironment(benchmark_root, body.config.case_id, body.query)
+                None
+                if body.environment == "mcp"
+                else (
+                    MockEnvironment()
+                    if body.environment == "mock"
+                    else CloudOpsEnvironment(benchmark_root, body.config.case_id, body.query)
+                )
             )
-            environment.query = body.query
+            if environment is not None:
+                environment.query = body.query
             # 配置错误在创建后台任务前报告，不输出 ValidationError 的输入值。
             if body.backend == "real":
                 from opspilot.config import Settings
 
-                settings = Settings()
+                settings = Settings().model_copy(update=body.model_options.settings())
         except (ValueError, OSError) as exc:
             raise HTTPException(422, "Invalid environment/model configuration") from exc
         sid = uuid4().hex
@@ -167,7 +284,20 @@ def create_app(db="results/opspilot.sqlite3", *, allow_real=False, benchmark_roo
             try:
                 if body.backend == "real":
                     async with LLMClient(settings) as model:
-                        await service.run(model, environment, body.config, session_id=sid)
+                        if body.environment == "mcp":
+                            async with HTTPMCPConnection(mcp_url) as connection:
+                                registry = ToolRegistry()
+                                await connection.register(registry, prefix="", read_only=True)
+                                if not registry.names():
+                                    raise ValueError("No read-only diagnostic tools")
+                                await service.run(
+                                    model,
+                                    MCPEnvironment(body.query, registry),
+                                    body.config,
+                                    session_id=sid,
+                                )
+                        else:
+                            await service.run(model, environment, body.config, session_id=sid)
                 else:
                     await service.run(MockModel(), environment, body.config, session_id=sid)
             except asyncio.CancelledError:
@@ -178,6 +308,11 @@ def create_app(db="results/opspilot.sqlite3", *, allow_real=False, benchmark_roo
                 row = get_session(sid)
                 service.sessions.put(sid, "failed", {**row, "error": "background_failure"})
             finally:
+                if get_session(sid)["status"] not in {"running", "queued"}:
+                    try:
+                        await evaluated_session(sid)
+                    except Exception:  # noqa: BLE001, S110 - 不因评分存储异常改写原诊断终态。
+                        pass
                 tasks.pop(sid, None)
 
         tasks[sid] = asyncio.create_task(execute())
@@ -213,6 +348,7 @@ def create_app(db="results/opspilot.sqlite3", *, allow_real=False, benchmark_roo
                         yield f"id: {cursor}\nevent: trace\ndata: {json.dumps(event, ensure_ascii=False)}\n\n"
                 row = get_session(sid)
                 if row["status"] not in {"running", "queued"}:
+                    row = await evaluated_session(sid)
                     yield f"event: done\ndata: {json.dumps(row, ensure_ascii=False)}\n\n"
                     return
                 yield ": heartbeat\n\n"
@@ -224,7 +360,14 @@ def create_app(db="results/opspilot.sqlite3", *, allow_real=False, benchmark_roo
 
     @app.get("/api/skills")
     async def skills():
-        return {"versions": service.skills.versions(), "active": service.skills.active()}
+        loader = SkillLoader(service.skills_dir, service.skills)
+        return {
+            "versions": service.skills.versions(),
+            "active": service.skills.active(),
+            "effective": [
+                {**meta, "markdown": loader.load(meta["name"])} for meta in loader.catalog()
+            ],
+        }
 
     @app.post("/api/skills/{version}/rollback")
     async def rollback(version: int):
@@ -234,6 +377,8 @@ def create_app(db="results/opspilot.sqlite3", *, allow_real=False, benchmark_roo
             raise HTTPException(422, str(exc)) from exc
         return {"active": service.skills.active()}
 
+    install_mcp_configuration(app, mcp_settings)
+    install_workflows(app, service, tasks, allow_real=allow_real, benchmark_root=benchmark_root)
     frontend = Path(__file__).resolve().parents[2] / "frontend" / "dist"
     if frontend.is_dir():
         app.mount("/", StaticFiles(directory=frontend, html=True), name="frontend")

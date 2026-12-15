@@ -39,6 +39,9 @@ def parser():
     events = commands.add_parser("events")
     events.add_argument("session_id")
     commands.add_parser("skills")
+    feedback = commands.add_parser("learning-feedback", help="人工确认积累任务漏检，不调用模型")
+    feedback.add_argument("session_id")
+    feedback.add_argument("--file", required=True, help="漏检反馈JSON文件")
     propose = commands.add_parser("evolve")
     propose.add_argument("session_ids", nargs="+")
     propose.add_argument("--real", action="store_true")
@@ -47,6 +50,9 @@ def parser():
     validate.add_argument("--splits", required=True)
     validate.add_argument("--benchmark-root", required=True)
     validate.add_argument("--real", action="store_true", required=True)
+    validate.add_argument(
+        "--confirmation-ids", nargs="+", help="独立确认案例，须来自validation；默认后半部分"
+    )
     rollback = commands.add_parser("rollback")
     rollback.add_argument("version", type=int)
     batch = commands.add_parser("benchmark")
@@ -71,6 +77,12 @@ async def async_main(args):
         return service.events.session_events(args.session_id)
     if args.command == "skills":
         return {"versions": service.skills.versions(), "active": service.skills.active()}
+    if args.command == "learning-feedback":
+        from opspilot.evolution.learning import record_missed_issue
+
+        return record_missed_issue(
+            service, args.session_id, json.loads(Path(args.file).read_text())
+        )
     if args.command == "rollback":
         service.skills.rollback(args.version)
         return {"active": service.skills.active()}

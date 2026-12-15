@@ -2,7 +2,7 @@
 
 基于自反馈与自进化机制的多智能体微服务故障排查系统。Python 轻量 Agent Harness、asyncio 动态 Star 调度、SQLite 轨迹、FastAPI/SSE、React/TypeScript/React Flow。
 
-当前工程 V1 支持单 Agent、固定多 Agent、动态多 Agent、自反馈与 Skill 演化五种配置，默认使用合成环境和 Mock 模型。**Mock 只验证工程流程，不代表真实模型推理或 Benchmark 性能。** 已完成一例真实模型在合成环境中的自反馈闭环验证，未运行真实 Benchmark 批量评测或论文实验。
+当前工程 V1 支持单 Agent、固定多 Agent、动态多 Agent、自反馈与 Skill 演化五种配置，默认使用合成环境和 Mock 模型。**Mock 只验证工程流程，不代表真实模型推理或 Benchmark 性能。** 已运行真实 Cloud-OpsBench 小批对照；自反馈尚未证明提升，Skill 三例积累复测中一例改善，尚未证明独立泛化。详见 [开发进度](docs/PROGRESS.md)。
 
 ## 安装与启动
 
@@ -17,7 +17,7 @@ opspilot serve
 ```
 
 访问 http://127.0.0.1:8000 。开发前端可另开终端运行 `npm --prefix frontend run dev`，Vite 自动代理 `/api` 到 8000。
-默认服务只绑定本机且禁止真实模型。页面支持任务创建/取消、历史恢复、协作图、SSE 轨迹、诊断报告、显式反馈、Skill 版本及已验证版本回滚。无登录、多租户或公网部署能力。
+默认服务只绑定本机且禁止真实模型。页面支持诊断/取消、结果评分、任务编排及上下文调试、Skill 复核/生成/独立验证/回滚、五模式批量实验、历史实验库查看、MCP连接配置。详见 [网页使用与调试](docs/WEB_CONSOLE.md)。无登录、多租户或公网部署能力。
 
 ## CLI
 
@@ -61,11 +61,11 @@ opspilot benchmark --real \
 
 ## Skill 演化与回滚
 
-Skill 以 SKILL.md 表示，frontmatter 包含 name、description、kind（diagnostic 或 collaboration）。发现时给模型目录，分配时加载正文；激活版本优先于内置版本。Evolution 复用通用 Runtime，只有提交候选工具，没有源码修改或激活工具。每批最多使用最近 6 条积累轨迹及有界观测摘要，完整轨迹仍保存在 SQLite。
+Skill 以 SKILL.md 表示，frontmatter 包含 name、description、kind（diagnostic 或 collaboration）。 自动演化采用“无相关Skill则新建，有相关Skill则局部追加”。模型提交结构化元数据/经验块，程序保留已有正文与元数据；新增需已确认漏检和真实积累观测引用，移除需该规则的明确误报反馈，候选不直接激活。详见 [局部更新实现](docs/SKILL_EVOLUTION_V1.md)。发现时给模型目录，分配时加载正文；激活版本优先于内置版本。Evolution 复用通用 Runtime，只有提交候选工具，没有源码修改或激活工具。每批最多使用最近 6 条积累轨迹及有界观测摘要，完整轨迹仍保存在 SQLite。
 
 ```bash
-# 合成演化流程；真实积累轨迹应由 benchmark --split accumulation 生成
-opspilot run --mode evolved --split accumulation --case-id mock-accumulation
+# 先运行积累诊断，再按真实观测确认漏检；低分不会自动生成经验
+opspilot learning-feedback ACCUMULATION_SESSION_ID --file feedback.json
 opspilot evolve ACCUMULATION_SESSION_ID
 # 真实候选生成加 --real；此命令默认 Mock，不产生费用
 opspilot evolve --real ACCUMULATION_SESSION_ID
@@ -76,7 +76,7 @@ opspilot validate-skill VERSION --real \
 opspilot rollback VALIDATED_VERSION
 ```
 
-验证清单须包含候选来源案例的积累成员，且具有独立验证集；上面的合成来源不能套用真实清单。验证服务以相同配置分别运行基线/候选，所有验证例联合准确率不得下降、总分必须严格提升才自动激活。失败拒绝，执行异常不激活；基线发生变化要求重新评测。历史 Markdown 不覆盖，未验证/拒绝版本不可回滚激活。当前不声称已有性能提升。
+验证清单须包含候选来源案例的积累成员，且具有独立验证集；上面的合成来源不能套用真实清单。验证服务以相同配置分别运行基线/候选，新补漏候选须在验证与独立确认两部分均出现同类问题旧未发现/新发现，其他案例不退步才激活。失败拒绝，执行异常不激活；基线发生变化要求重新评测。历史 Markdown 不覆盖，未验证/拒绝版本不可回滚激活。当前三例积累复测中有一例从错判变正确，其他两例未改善；详见[真实结果与范围](docs/SKILL_EVOLUTION_V1.md)，尚未证明独立泛化提升。
 
 ## MCP
 

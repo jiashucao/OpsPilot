@@ -28,6 +28,7 @@ class Mode(StrEnum):
 
 class RunConfig(BaseModel):
     mode: Mode = Mode.FEEDBACK
+    explicit_feedback: bool | None = None
     max_model_calls: int | None = Field(default=None, ge=1, le=500)
     max_tool_calls: int | None = Field(default=None, ge=1, le=1000)
     max_tokens: int | None = Field(default=None, ge=1)
@@ -72,6 +73,7 @@ class DiagnosisService:
         report, result = None, None
         created = peak = 0
         diagnostic_registry = None
+        master = None
         state, error = "failed", None
         try:
             async with asyncio.timeout(config.timeout):
@@ -85,7 +87,9 @@ class DiagnosisService:
                         model,
                         environment,
                         scoped,
-                        feedback=config.mode != Mode.DYNAMIC,
+                        feedback=config.explicit_feedback
+                        if config.explicit_feedback is not None
+                        else config.mode != Mode.DYNAMIC,
                         max_agents=config.max_agents,
                         concurrency=config.concurrency,
                         skill_loader=skills,
@@ -181,6 +185,11 @@ class DiagnosisService:
         except Exception:  # noqa: BLE001 - session 服务隔离失败，绝不输出凭据或底层异常原文。
             state, error = "failed", "diagnosis_failed"
         finally:
+            if master is not None:
+                # 超时/取消也保留已经发生的反馈和任务，不能只持久化成功路径。
+                payload["feedback"] = master.feedback.history
+                payload["task_attempts"] = list(master.scheduler.attempts.values())
+                created, peak = master.scheduler.created, master.scheduler.peak
             payload.update(
                 report=report,
                 error=error,
