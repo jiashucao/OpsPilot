@@ -66,99 +66,12 @@ def test_broken_process_annotation_keeps_strict_final_answer_scoring():
     assert score_run(evaluator, service, result)["joint_accuracy"] == 1
 
 
-@pytest.mark.parametrize("matches", [True, False])
-async def test_accumulation_review_uses_correction_but_requires_observed_quote_and_matching_family(
-    tmp_path, monkeypatch, matches
-):
-    import scripts.skill_learning_trial as trial
-    from opspilot.environments.mock import MockEnvironment
-    from opspilot.evolution.learning import stored_feedback
-    from opspilot.harness.mock_model import response
-    from opspilot.orchestration.service import DiagnosisService
+async def test_retired_learning_does_not_create_output(tmp_path):
+    from scripts.skill_learning_trial import review, run_trial
 
-    class Environment(MockEnvironment):
-        fault_types = ("connection_pool_exhaustion", "another_family")
-
-        def __init__(self, *_):
-            pass
-
-    class Evaluator:
-        def __init__(self, *_):
-            pass
-
-        def query(self, *_):
-            return MockEnvironment.query
-
-        def reference(self, *_):
-            return {
-                "root_cause": "connection_pool_exhaustion" if matches else "another_family",
-                "fault_object": "PRIVATE_REFERENCE_OBJECT",
-            }
-
-    class Model:
-        def __init__(self, *_):
-            pass
-
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, *_):
-            pass
-
-        async def chat(self, messages, tools=None):
-            assert "PRIVATE_REFERENCE_OBJECT" in str(messages)
-            assert "trusted_correction" in str(messages)
-            assert "root_cause" not in str(messages)
-            if not any(m["role"] == "tool" for m in messages):
-                return response(name="query_logs", arguments={"service": "checkout"})
-            return response(
-                name="submit_learning_finding",
-                arguments={
-                    "problem_family": "connection_pool_exhaustion",
-                    "missed_problem": "连接池耗尽",
-                    "failure_kind": "missing_check",
-                    "failure_reason": "未读取错误日志",
-                    "corrective_check": "核对连接池占用和获取连接超时",
-                    "evidence": "connection pool exhausted",
-                },
-            )
-
-    monkeypatch.setattr(trial, "CloudOpsEnvironment", Environment)
-    monkeypatch.setattr(trial, "CloudOpsEvaluator", Evaluator)
-    monkeypatch.setattr(trial, "LLMClient", Model)
-    service = DiagnosisService(tmp_path / "test.sqlite3")
-    service.sessions.put(
-        "source",
-        "completed",
-        {"report": {"fault_type": "unknown"}, "config": {"split": "accumulation", "case_id": "a"}},
-    )
-    result = await trial.review(
-        service,
-        None,
-        "unused",
-        {"case_id": "a", "session_id": "source", "report": {"fault_type": "unknown"}},
-        tmp_path,
-    )
-    assert result["accepted"] is matches
-    assert bool(stored_feedback(service, "source")) is matches
-    assert service.sessions.get(result["session_id"])["metrics"]["model_calls"] == 2
-
-
-@pytest.mark.parametrize("split", ["validation", "test"])
-async def test_correct_answer_feedback_cannot_be_used_for_validation_or_final_test(
-    tmp_path, monkeypatch, split
-):
-    from unittest.mock import Mock
-
-    import scripts.skill_learning_trial as trial
-    from opspilot.orchestration.service import DiagnosisService
-
-    evaluator, model_factory = Mock(), Mock()
-    monkeypatch.setattr(trial, "CloudOpsEvaluator", lambda root: evaluator)
-    monkeypatch.setattr(trial, "LLMClient", model_factory)
-    service = DiagnosisService(tmp_path / "db.sqlite3")
-    service.sessions.put("s", "completed", {"config": {"case_id": "a", "split": split}})
-    with pytest.raises(ValueError, match="restricted to accumulation"):
-        await trial.review(service, None, "unused", {"case_id": "a", "session_id": "s"}, tmp_path)
-    evaluator.reference.assert_not_called()
-    model_factory.assert_not_called()
+    directory = tmp_path / "never-created"
+    with pytest.raises(RuntimeError, match="removed"):
+        await review(directory)
+    with pytest.raises(RuntimeError, match="removed"):
+        await run_trial(directory)
+    assert not directory.exists()

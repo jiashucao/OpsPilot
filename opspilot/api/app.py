@@ -115,11 +115,12 @@ def create_app(db="results/opspilot.sqlite3", *, allow_real=False, benchmark_roo
         return {
             "allow_real": allow_real,
             "cloudops": benchmark_root is not None,
+            "runtime": "langchain-langgraph",
             "features": {
                 "evaluation": True,
-                "review": True,
-                "evolution": True,
-                "validation": True,
+                "review": False,
+                "evolution": False,
+                "validation": False,
                 "benchmark": True,
                 "debug": True,
                 "mcp": True,
@@ -360,25 +361,21 @@ def create_app(db="results/opspilot.sqlite3", *, allow_real=False, benchmark_roo
 
     @app.get("/api/skills")
     async def skills():
-        loader = SkillLoader(service.skills_dir, service.skills)
+        loader = SkillLoader(service.skills_dir)
         return {
-            "versions": service.skills.versions(),
-            "active": service.skills.active(),
             "effective": [
                 {**meta, "markdown": loader.load(meta["name"])} for meta in loader.catalog()
             ],
         }
 
-    @app.post("/api/skills/{version}/rollback")
-    async def rollback(version: int):
-        try:
-            service.skills.rollback(version)
-        except ValueError as exc:
-            raise HTTPException(422, str(exc)) from exc
-        return {"active": service.skills.active()}
-
     install_mcp_configuration(app, mcp_settings)
     install_workflows(app, service, tasks, allow_real=allow_real, benchmark_root=benchmark_root)
+
+    @app.api_route("/api/{path:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE"])
+    async def unknown_api(path: str):
+        # 未注册的 API 不交给前端静态目录，已移除入口明确返回 404。
+        raise HTTPException(404, "API endpoint not found")
+
     frontend = Path(__file__).resolve().parents[2] / "frontend" / "dist"
     if frontend.is_dir():
         app.mount("/", StaticFiles(directory=frontend, html=True), name="frontend")

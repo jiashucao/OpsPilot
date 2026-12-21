@@ -69,21 +69,12 @@ def fake_model(monkeypatch):
 
     Environment.__name__ = "CloudOpsEnvironment"
 
-    class SkillAware(MockModel):
-        good = True
-
-        def report(self):
-            result = MockModel.report()
-            if not self.good:
-                result["fault_type"] = "unknown"
-            return result
-
     class Client:
         calls = 0
         closed = False
 
         def __init__(self, *_):
-            self.inner = SkillAware()
+            self.inner = MockModel()
 
         async def __aenter__(self):
             return self
@@ -93,30 +84,8 @@ def fake_model(monkeypatch):
 
         async def chat(self, messages, tools=None):
             Client.calls += 1
-            names = {t["function"]["name"] for t in tools or []}
-            if "submit_learning_finding" in names:
-                from opspilot.harness.mock_model import response
-
-                if not any(m["role"] == "tool" for m in messages):
-                    return response(name="query_logs", arguments={"service": "checkout"})
-                return response(
-                    name="submit_learning_finding",
-                    arguments={
-                        "problem_family": "connection_pool_exhaustion",
-                        "missed_problem": "连接池耗尽",
-                        "failure_kind": "missing_check",
-                        "failure_reason": "没有核对错误日志",
-                        "corrective_check": "对照日志与连接池占用",
-                        "evidence": "connection pool exhausted",
-                    },
-                )
-            # 验证用的模型明确是脚本：只检查真实Skill注入，不提供真实模型效果证据。
-            system = messages[0]["content"]
-            if "你是微服务诊断 Master" in system:
-                self.inner.good = "POOL-CROSS-CHECK" in system
-            if "submit_candidate" not in names:
-                assert "NEVER_IN_DIAGNOSIS" not in str(messages)
-                assert "trusted_correction" not in str(messages)
+            assert "NEVER_IN_DIAGNOSIS" not in str(messages)
+            assert "trusted_correction" not in str(messages)
             return await self.inner.chat(messages, tools)
 
     monkeypatch.setattr(api, "CloudOpsEnvironment", Environment)
@@ -215,50 +184,19 @@ def test_automatic_grading_and_stream_use_finished_report_only(tmp_path, monkeyp
         assert client.post("/api/sessions/" + sid + "/evaluate").status_code == 200
 
 
-def test_web_review_evolve_validate_pipeline_and_isolation(tmp_path, monkeypatch):
+def test_removed_learning_workflows_are_rejected_before_model_calls(tmp_path, monkeypatch):
     Client = fake_model(monkeypatch)
     app = create_app(tmp_path / "api.sqlite3", allow_real=True, benchmark_root=benchmark(tmp_path))
     with TestClient(app) as client:
-        seed(app, "source", split="accumulation", fault_type="unknown")
-        seed(app, "final-test", split="test", fault_type="unknown")
-        blocked = client.post(
-            "/api/jobs", json={"kind": "review", "backend": "real", "session_ids": ["final-test"]}
-        )
-        assert blocked.status_code == 422 and Client.calls == 0
-        review = wait_job(
-            client,
-            client.post(
-                "/api/jobs", json={"kind": "review", "backend": "real", "session_ids": ["source"]}
-            ).json()["id"],
-        )
-        assert review["status"] == "completed" and review["result"]["accepted"]
-        assert client.get("/api/sessions/source/learning-feedback").json()
-        evolved = wait_job(
-            client,
-            client.post(
-                "/api/jobs", json={"kind": "evolve", "backend": "mock", "session_ids": ["source"]}
-            ).json()["id"],
-        )
-        assert evolved["status"] == "completed" and evolved["result"]["versions"] == [1]
-        assert not client.get("/api/skills").json()["active"]
-        response = client.post(
-            "/api/jobs",
-            json={
-                "kind": "validate",
-                "backend": "real",
-                "version": 1,
-                "case_ids": ["v", "c"],
-                "confirmation_ids": ["c"],
-                "config": {"timeout": 5, "worker_timeout": 5},
-            },
-        )
-        assert response.status_code == 202
-        validation = wait_job(client, response.json()["id"])
-        assert validation["status"] == "completed", validation
-        assert validation["result"]["accepted"] and len(validation["rows"]) == 4
-        assert all(r["status"] == "completed" for r in validation["rows"])
-        assert client.get("/api/skills").json()["active"][0]["id"] == 1
-        assert client.get("/api/skills/1/export").status_code == 200
+        for kind in ("review", "evolve", "validate"):
+            assert (
+                client.post("/api/jobs", json={"kind": kind, "backend": "real"}).status_code == 422
+            )
+        assert Client.calls == 0
+        assert client.get("/api/jobs").json() == []
+        assert client.get("/api/sessions").json() == []
+        assert client.get("/api/skills/1/export").status_code == 404
+        assert not client.get("/api/capabilities").json()["features"]["evolution"]
 
 
 def test_web_benchmark_modes_and_cancel_do_not_start_real_calls(tmp_path):
@@ -284,7 +222,7 @@ def test_web_benchmark_modes_and_cancel_do_not_start_real_calls(tmp_path):
         ids = {r["arm"]: r["session_id"] for r in result["rows"]}
         assert not app.state.service.sessions.get(ids["dynamic"]).get("feedback")
         assert app.state.service.sessions.get(ids["feedback"])["feedback"]
-        assert client.post("/api/skills/999/rollback").status_code == 422
+        assert client.post("/api/skills/999/rollback").status_code == 404
         assert client.get("/api/experiment?archive=../../.env").status_code == 404
 
 
@@ -415,10 +353,16 @@ def test_historical_archive_debug_grades_locally_without_modifying_source(tmp_pa
     archive.parent.mkdir(parents=True)
     original = create_app(archive, benchmark_root=root)
     seed(original)
+    with sqlite3.connect(archive) as db:
+        db.execute("CREATE TABLE skill_versions(id INTEGER, name TEXT, markdown TEXT)")
+        db.execute("INSERT INTO skill_versions VALUES(1, 'old-skill', '历史候选正文')")
     before = hashlib.sha256(archive.read_bytes()).hexdigest()
     monkeypatch.setattr(workflows, "__file__", str(tmp_path / "opspilot/api/workflows.py"))
     app = create_app(tmp_path / "current.sqlite3", benchmark_root=root)
     with TestClient(app) as client:
+        history = client.get("/api/experiment?archive=archive/sessions.sqlite3").json()
+        assert history["read_only"]
+        assert history["versions"][0]["markdown"] == "历史候选正文"
         data = client.get("/api/experiment/sessions/old?archive=archive/sessions.sqlite3").json()
         assert data["session"]["evaluation"]["joint_accuracy"] == 1
         assert data["events"] == []

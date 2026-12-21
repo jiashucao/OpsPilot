@@ -30,19 +30,11 @@ test('saved real answer shows reference, exact grading and debug controls withou
 test('all console areas and Mock batch results are accessible from browser',async({page})=>{
  const errors:string[]=[];page.on('pageerror',e=>errors.push(e.message));
  await page.goto('/');
- await page.getByRole('button',{name:'▤　Skill 进化'}).click();
+ await page.getByRole('button',{name:'▤　静态 Skill'}).click();
  await expect(page.getByText('当前实际生效的技能',{exact:true})).toBeVisible();
- await page.getByLabel('工作流操作').selectOption('evolve');
- await expect(page.getByText('人工反馈与纠错记录',{exact:true})).toBeVisible();
- await page.getByLabel('工作流操作').selectOption('validate');
- await expect(page.getByLabel('待验证Skill版本')).toBeVisible();
- await page.getByLabel('本地实验库').selectOption('skill-verified-20261215T045756244376Z/sessions.sqlite3');
- await page.locator('.archive-inspector > summary').click();
- await expect(page.locator('.archive-inspector')).toContainText('trainticket');
- await page.getByRole('button',{name:'查看完整调试记录'}).first().click();
- await expect(page.getByRole('dialog')).toBeVisible();
- await expect(page.getByRole('dialog').getByText('诊断调试面板',{exact:true})).toBeVisible();
- await page.getByRole('button',{name:'关闭调试视图'}).click();
+ await expect(page.getByText('diagnostic-evidence · diagnostic',{exact:true})).toBeVisible();
+ await expect(page.getByLabel('工作流操作')).toHaveCount(0);
+ await expect(page.getByRole('button',{name:'回滚到此版本'})).toHaveCount(0);
  await page.getByRole('button',{name:'▦　实验与评测'}).click();
  await page.getByLabel('批量案例ID').fill('ui-check-a\nui-check-b');
  await page.getByRole('checkbox',{name:'动态+自反馈'}).check();
@@ -53,6 +45,11 @@ test('all console areas and Mock batch results are accessible from browser',asyn
  await page.locator('.job-result > details.debug-item > summary').first().click();
  await page.getByRole('button',{name:'进入该诊断的调试工作台'}).first().click();
  await expect(page.getByTestId('diagnosed-component')).toHaveText('checkout');
+ await page.getByRole('button',{name:'运行图',exact:true}).click();
+ await expect(page.locator('.debug-body')).toContainText('LangChain + LangGraph');
+ await expect(page.locator('.debug-body')).toContainText('准备上下文');
+ await page.locator('.debug-body > details').first().locator('summary').click();
+ await expect(page.locator('.debug-body')).toContainText('prepare → model');
  await page.getByRole('button',{name:'提示词与上下文',exact:true}).click();
  await page.locator('.debug-body > details').first().locator('summary').click();
  await expect(page.locator('.debug-body')).toContainText('system_prompt');

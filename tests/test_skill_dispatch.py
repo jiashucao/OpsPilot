@@ -29,15 +29,13 @@ async def test_spawn_requires_deliberate_selection_and_injects_chosen_skill():
     await master.scheduler.close()
 
 
-async def test_version_content_digest_is_persisted_for_real_injection(tmp_path):
+async def test_static_content_digest_is_persisted_for_injection(tmp_path):
     service = DiagnosisService(tmp_path / "db.sqlite3")
     original = SkillLoader("skills").load("diagnostic-evidence")
-    override = original + "\n这是当前候选的局部检查经验。\n"
     result = await service.run(
         MockModel(),
         MockEnvironment(),
-        RunConfig(mode="evolved", explicit_feedback=False),
-        skill_overrides=[override],
+        RunConfig(mode="dynamic", explicit_feedback=False),
     )
     loaded = [
         e["data"]
@@ -48,7 +46,7 @@ async def test_version_content_digest_is_persisted_for_real_injection(tmp_path):
     assert all(
         e["skills"]
         == [
-            {"name": "diagnostic-evidence", "digest": hashlib.sha256(override.encode()).hexdigest()}
+            {"name": "diagnostic-evidence", "digest": hashlib.sha256(original.encode()).hexdigest()}
         ]
         for e in loaded
     )

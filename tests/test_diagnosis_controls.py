@@ -150,7 +150,11 @@ async def test_provider_failure_keeps_safe_status_without_exception_body():
         AgentSpec(name="test", system_prompt="test"), AgentTask(description="diagnose")
     )
     failure = next(e for e in result.events if e.kind == "llm_failed")
-    assert failure.data == {"error_category": "provider_http_error", "http_status": 400}
+    assert failure.data == {
+        "error_category": "provider_http_error",
+        "http_status": 400,
+        "graph_node": "model",
+    }
     assert secret not in str(result.events)
 
 

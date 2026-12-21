@@ -17,12 +17,12 @@
 - 仅在本项目或用户指定工作目录写入。冲突先质疑，采用最小破坏性假设并说明，优先保全数据。
 
 ## 核心设计约束
-- 设计以 `docs/DESIGN.md` 为准；不用 LangChain/LangGraph/AutoGen 作为核心运行时。
-- Master/Sub/Evolution Agent 复用轻量通用 Runtime，配置与任务分离。不写固定专业 Agent 类。
+- 设计以 `docs/DESIGN.md` 为准；2026-12-21 用户明确以本次授权替代旧禁用约束，采用 LangChain + LangGraph 作为核心运行时。
+- Master/Sub Agent 复用通用 LangGraph Runtime，配置与任务分离。不写固定专业 Agent 类。
 - Star 拓扑，Master 决策，asyncio Scheduler 确定性执行；子 Agent 不直接通信。
 - 自反馈可独立开关，只使用环境观测；标准答案仅评测模块可访问。
-- Skill 分 Diagnostic/Collaboration，SKILL.md 渐进加载。Evolution 只能提交候选；独立验证通过才能激活，保留版本和回滚。
-- 演化仅限 Markdown，禁止演化源码和工具。实现演化前实际阅读 `/Users/jiashucao/code/EvoAgent`，记录借鉴内容。
+- Skill 分 Diagnostic/Collaboration，静态 SKILL.md 渐进加载。2026-12-21 已按用户确认移除进化、版本验证/激活/回滚，历史记录保留。
+- 当前不实现或恢复 Skill 进化；不得自动修改静态 Skill、源码或工具。
 - Benchmark 通过 Environment Adapter 解耦；接入前核对官方源码、工具/MCP/评测格式；不反复下载大型仓库。
 - 积累集、验证集、最终测试集严格隔离，最终测试集不得参与进化。
 - 核心模块不依赖 Web 框架；支持 CLI 和批量实验。早期就记录结构化执行事件。

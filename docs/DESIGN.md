@@ -1,96 +1,101 @@
 # OpsPilot 设计基线
 
-本文整理用户交接方案，描述目标设计；已实现范围以 PROGRESS.md 为准。
+2026-12-21 更新。用户已明确授权采用 LangChain + LangGraph，替代原先“不使用 Agent 框架”的约束；已移除 Skill 自动进化。当前功能与验收记录以 PROGRESS.md 最新条目为准。
 
-## 背景与目标
-硕士课题：《基于自反馈与自进化机制的多智能体微服务故障排查系统设计与实现》。
-项目用于论文工程验证及 Agent 岗位展示。仓库：https://github.com/jiashucao/OpsPilot 。
-用户输入故障描述，系统规划、动态创建专业子 Agent、调用诊断工具收集证据、根据反馈调整策略，输出根因诊断报告，并从历史轨迹及评测反馈积累 Skill。
-以工程实现为主，不进行模型参数训练，暂不引入强化学习或联邦学习。
+## 目标与边界
 
-## 动态创建与调度
-采用 Star 星状拓扑，由 Master 统一规划和调度。所有 Agent 复用统一 Runtime，不预设 Metric/Log 等固定专业类。
-Master 在运行时配置 Role/Name、System Prompt、Task、Tools、Skills、Context、Execution Budget。
-AgentSpec 与 AgentTask 分离，已创建 Agent 可接收新任务。
-调度 Function Calling 包括 spawn_agent、assign_task、list_agents、wait_agents、cancel_task、terminate_agent、finish_diagnosis；这些是目标接口，尚非已实现 API。
-Master 做智能决策，Scheduler 通过 asyncio 实现确定性执行、并发、生命周期、超时、取消、任务复用及回收。
-子 Agent 通过 Master 和 Shared State 共享证据，不直接通信；第一版不引入复杂 DAG 引擎。
+OpsPilot 是多 Agent 微服务故障诊断系统，支持 CLI、本地网页和批量评测。当前保留动态创建 Agent、Star 协作、任务内自反馈和静态 Skill。RL 调度仍属于后续研究，本次不实现或训练。
 
-## 任务内自反馈
-参考 MARBLE 的 Cognitive Self-Evolving Planning。
-流程为 Hypothesis → Expectation → Execution → Observation → Feedback → Reflection → Replanning。
-Master 分配任务时给出假设、预期观测及进展，执行后将实际观测和证据与预期对比，再调整假设、计划、Agent 数量与协作方式。
-状态为 SUPPORTED、CONTRADICTED、INCONCLUSIVE、EXECUTION_FAILED。
-Feedback Controller 组织上下文、状态与流程，Master 完成语义分析，不设独立 Feedback Agent。
-机制须能单独关闭以做消融；仅使用实际环境观测，严禁引入 Benchmark 标准答案。
+默认 Mock，真实 API 必须显式启用。历史实验继续暂停；不迁移、覆盖或删除既有数据库、候选版本、快照、轨迹及报告。新核心代码不能混入旧配对实验。
 
-## 跨任务 Skill 自进化
-实现前必须阅读本地 `/Users/jiashucao/code/EvoAgent` 的 Runtime、Skill 管理、演化、版本评测、激活及回滚源码；当前阶段尚未开展这项阅读。
-Diagnostic Skill 记录具体场景诊断方法、工具经验和证据验证条件。
-Collaboration Skill 记录分工、角色创建、并发调度和协同经验。
-以 SKILL.md 为载体并渐进加载。
-流程：收集历史轨迹 → 获取结果/过程评测反馈 → 分析成功与失败 → 提取复用经验 → 生成或修改候选 → 独立验证集比较新旧版 → 激活合格版本、拒绝不合格版本 → 保留历史及回滚。
-Evolution Agent 只能提交候选，不能直接激活。V1 批量进化与手动触发结合，仅允许演化 Markdown 内容，不能修改源码及工具实现。
+## 调用链与源码阅读顺序
 
-## 轻量 Harness
-自行实现，不依赖重型 Agent 框架。Master、Sub、Evolution 复用通用 ReAct Loop。
+```text
+CLI / FastAPI
+    → DiagnosisService：会话、运行配置、资源统计
+    → Master：动态规划及反馈决策
+    → Scheduler：创建/复用/等待 Worker，控制并发、超时与取消
+    → AgentRuntime：执行 LangGraph
+    → LangChain 模型 / 工具 → Environment Adapter
+```
 
-| 模块 | 职责 |
+| 文件 | 阅读重点 |
 | --- | --- |
-| LLM Client | 异步调用、Function Calling、Token Usage、超时与重试 |
-| Runtime / AgentSpec / AgentTask / AgentState | 执行循环、配置、任务上下文和运行状态 |
-| Tool Registry / MCP Client | 本地与 MCP 工具注册、权限检查、执行与外部接入 |
-| Context Manager / Skill Loader | 上下文构建隔离压缩、技能发现与按需加载 |
-| Session Manager / Event Recorder | 会话与完整结构化轨迹 |
-| Budget Manager | 全局与单 Agent 预算 |
+| opspilot/cli.py | 命令行参数、Mock/真实模型选择、环境配置 |
+| opspilot/orchestration/service.py | 四种模式、会话生命周期、统一用量统计 |
+| opspilot/orchestration/master.py | 动态角色、工具权限、反馈阶段与最终报告 |
+| opspilot/orchestration/scheduler.py | asyncio 并发、任务复用、取消与回执收集 |
+| opspilot/harness/runtime.py | 图的节点/边和一次调用的入口 |
+| opspilot/harness/execution.py | 四个图节点的具体工作 |
+| opspilot/harness/receipts.py | JSON 回执修复与有效证据锁定 |
+| opspilot/harness/llm/client.py | LangChain 模型、消息转换及提供方兼容 |
+| opspilot/harness/tools.py | StructuredTool、白名单、校验、超时及静态缓存 |
 
-核心不依赖 Web，支持独立 CLI 和批量实验。早期事件记录为可视化、评测及演化提供基础。
+## LangGraph 执行流程
 
-## 环境与评测
-主基准 Cloud-OpsBench：
-- https://github.com/LLM4Ops/Cloud-OpsBench
-- https://huggingface.co/datasets/LLM4Ops/Cloud-OpsBench
-- 预期本地路径 `/Users/jiashucao/code/Cloud-OpsBench`，交接时下载未完成。
+Master 与每个 Worker 复用同一张已编译图，每次调用拥有独立 AgentExecution 上下文；AgentSpec 与 AgentTask 分离。RunState 保存消息、响应、当前可用工具和下一跳结果，图负责推进循环。
 
-交接描述的数据包括 metadata.json（描述及答案）、tool_cache.json（缓存结果）、raw_data、process-label、golden-trajectory。以上待接入时核对，不能当作已验证接口。
-使用 Environment Adapter 隔离 Benchmark；先用 Mock LLM/Tool 开发，不因下载阻塞，不反复尝试下载大型仓库。
-接入前实际核对官方源码、诊断工具接口、MCP 支持和评测格式。RCAEval 可作后续辅助集。
+```mermaid
+flowchart TD
+    S([开始]) --> P[prepare：检查限额与可用工具]
+    P --> M[model：构建上下文并调用模型]
+    P --> E([结束])
+    M --> T[tools：执行允许的工具]
+    M --> R[receipt：校验最终文本或任务回执]
+    M --> P
+    M --> E
+    T --> P
+    T --> E
+    R --> P
+    R --> E
+```
 
-| 模式 | 功能 |
+- prepare：检查可选步数/Token限制和收敛条件，不能扩大 Agent 工具权限。
+- model：压缩完整消息轮次、注入 Master 工作状态、调用模型并累计用量；修复/收敛阶段关闭工具。
+- tools：按请求顺序执行白名单工具，追加观测；成功终结工具可以结束任务。
+- receipt：校验子任务结构化回执；无效回执回到模型修复，修复不重跑诊断工具，已有效字段及证据保持不变。
+
+图未配置节点重试、Checkpoint 或持久化恢复。默认不使用 LangGraph 的25次图步限制；显式设置的业务限额、600秒总超时、独立 Worker 超时和手动取消仍生效。服务重启不自动重新调用模型。
+
+## LangChain 接口与本地轨迹
+
+LLMClient 使用 ChatOpenAI.bind_tools / ainvoke，LangChain 消息在适配边界转换为原有本地 LLMResponse，保留现有 Mock、用量统计和历史 JSON 事件协议。兼容服务沿用 Chat Completions；输出限制仍通过实际 HTTP body 的 max_tokens 传递。缺失用量标记不完整，无效工具参数保留供工具层反馈；适配层不叠加自动重试。
+
+工具以 StructuredTool 暴露 schema 并异步调用，业务白名单、Pydantic/JSON Schema校验、超时、ToolRejected和静态快照缓存继续由 ToolRegistry 管理。MCP 的诊断工具经同一入口执行。
+
+所有执行显式关闭 LangSmith 云追踪，事件写入本地 SQLite。run_started 保存运行引擎与图节点；事件新增 graph_node，不改写历史轨迹。前端“诊断调试面板 → 运行图”显示本次实际节点及结果；旧轨迹没有节点信息时明确提示缺失。
+
+## 动态多 Agent 与自反馈
+
+采用 Star 拓扑。Master 动态选择角色名称、Prompt、任务、工具及相关 Skill，不写固定专业 Agent 类。已创建 Agent 可通过 assign_task 复用；子 Agent 不持有调度工具、不直接通信。
+
+Scheduler 保留确定性的准入策略、并发、生命周期、超时、取消及回收。它不替代模型决定根因；每个实际任务交给通用 LangGraph 执行。静态缓存以校验后的工具名/参数为键，只在单次诊断内复用明确静态的成功观测，并标记来源，避免伪装为独立证据。
+
+任务内自反馈流程为 Hypothesis → Expectation → Execution → Observation → Reflection → Replanning。状态为 SUPPORTED、CONTRADICTED、INCONCLUSIVE、EXECUTION_FAILED。Master 完成语义分析，FeedbackController 管理阶段和缺口闭合；反馈可独立开关，仅依据实际环境观测。
+
+## 静态 Skill
+
+skills/<name>/SKILL.md 包含 name、description、kind frontmatter。diagnostic Skill 向 Master 展示目录，按任务选定后注入 Worker 正文；collaboration Skill 为 Master 提供协作经验。skills_loaded 记录实际注入名称和摘要。
+
+诊断不生成、不改写 Skill，不读取 active_skills，不创建新的进化版本表。旧进化/版本对照脚本仅保留拒绝执行入口和必要的历史统计函数。历史版本通过实验档案以 SQLite mode=ro 浏览。
+
+## 模式、环境与评分
+
+| 模式 | 行为 |
 | --- | --- |
-| Baseline 1 | 单 Agent |
-| Baseline 2 | 固定角色与固定流程多 Agent |
-| Baseline 3 | 动态多 Agent，无显式自反馈 |
-| Baseline 4 | 动态多 Agent + 任务内自反馈 |
-| OpsPilot | 动态多 Agent + 自反馈 + Skill 自进化 |
+| single | 单 Agent 使用诊断工具 |
+| fixed | 两个固定角色执行，再汇总 |
+| dynamic | Master 动态创建/分配 Agent，默认不启用显式反馈 |
+| feedback | 动态多 Agent，默认启用显式反馈 |
 
-通过配置切换，复用同一系统。统一模型、工具环境、案例、资源预算。
-指标：组件定位、故障类型及联合准确率，诊断里程碑，Token、模型/工具调用、耗时、Agent 创建数与峰值并发，Skill 更新前后性能。
-严格区分经验积累集、Skill 验证集及最终测试集。标准答案仅评测模块可访问，积累集评测反馈可用于演化，最终测试集禁止参与演化。
+四种模式复用模型、工具、环境与图执行器。Cloud-OpsBench 通过 Environment Adapter 接入本地只读工具快照，也支持可信本机 MCP；默认合成环境只验证工程流程。环境上下文不包含标准根因、过程标注或专家轨迹。
 
-## 技术与目录
-Python 3.11、OpenAI Compatible SDK、Pydantic/Settings、asyncio、MCP、FastAPI、React/TypeScript、React Flow、SSE、SQLite、Markdown、Pytest、Ruff。
-V1 单机，不引入 Redis/Kafka/Celery/MySQL。
-目标后端目录为 opspilot 下 harness、orchestration、state、feedback、evolution、environments、evaluation、persistence、api、prompts，以及 config.py、cli.py。
-根目录逐步加入 frontend、skills、configs、tests、scripts、docs、pyproject.toml、.env.example、.gitignore、README.md，不批量生成空模块。
+标准答案仅由诊断结束后的评测读取，不能进入 Master/Worker。completed 仅表示结构化报告完成，不等于正确；Mock和无独立答案环境标记未评分。积累/验证/最终测试集合保持隔离，最终测试集不得用于专家归纳或调参。
 
-## 阶段计划与验收
-目标 2027-01-09 前交付可运行、展示、评测的 V1；大规模论文实验后续继续。
-1. 第一周：Harness 与单 Agent 基线。当前子阶段先验收 LLM 普通调用、工具调用及 Usage Mock 测试和配置文档。
-2. 第二周：Master、动态子 Agent、异步调度及自反馈。验收并发、复用、超时取消、反馈开关。
-3. 第三周：Skill 演化、版本管理及回归评测。验收独立验证门禁、拒绝激活及回滚。
-4. 第四周：FastAPI、前端可视化、初步对照实验及交付。验收端到端演示和可复现实验。
+## 单机工程约束与验证
 
-参考 MARBLE https://github.com/ulab-uiuc/MARBLE 、本地 EvoAgent、Cloud-OpsBench；学习借鉴，不将开源项目改名作为本项目。
+Python 3.11、LangChain、LangGraph、Pydantic、asyncio、FastAPI/SSE、React/TypeScript/React Flow、SQLite。核心不依赖 Web，无 Redis/Kafka/Celery 等新增中间件。
 
-## 当前落地范围（2026-12-11）
+验收必须覆盖四模式 Mock、动态角色与静态 Skill 实际注入、自反馈开关、工具权限/缓存、取消/超时、回执修复、用量完整性、长循环与并发隔离，以及网页调试。实际模型效果和训练收益需要单独获得授权后评测，不能由 Mock 结果推断。
 
-LLM Client 和最小单 Agent Runtime 已实现，支持本地异步工具注册、Agent 白名单、参数校验、工具超时、最大模型调用轮数及内存事件记录。
-这里只是基础闭环：动态多 Agent、显式自反馈、Skill 演化、完整资源预算、持久化和 Benchmark 评测仍属目标设计，不能视为已有能力。具体结果见 PROGRESS.md。
-Cloud-OpsBench 已由用户手动下载并解压到上述本地路径；数据准备不再阻塞，但接口接入仍需源码核对。
-
-## V1 工程落地更新（2026-12-13）
-
-用户已授权完成 V1。当前实现覆盖通用 Runtime、Star 动态调度、自反馈、Markdown 候选演化与独立验证门禁、SQLite 事件/会话、CLI、Cloud-OpsBench 官方工具与过程评测适配、MCP HTTP/stdio、FastAPI/SSE 及 React Flow 本地展示。
-这取代前文“尚未实现”的历史阶段描述。当前功能、实测结果与已知限制以 PROGRESS.md 为准。
-暂无真实模型效果或论文实验数据；候选版本测试中的合成评分仅验证门禁。
+参考接口：[LangGraph Graph API](https://docs.langchain.com/oss/python/langgraph/graph-api)、[LangChain 模型](https://docs.langchain.com/oss/python/langchain/models)、[LangChain 工具](https://docs.langchain.com/oss/python/langchain/tools)。

@@ -9,6 +9,9 @@ from dataclasses import dataclass
 from typing import Any
 
 import jsonschema
+from langchain_core.tools import StructuredTool
+from langchain_core.utils.function_calling import convert_to_openai_tool
+from langsmith import tracing_context
 from pydantic import BaseModel, ValidationError
 
 
@@ -28,14 +31,20 @@ class Tool:
     terminal: bool = False
 
     def schema(self) -> dict:
-        return {
-            "type": "function",
-            "function": {
-                "name": self.name,
-                "description": self.description,
-                "parameters": self.input_schema or self.arguments.model_json_schema(),
-            },
-        }
+        return convert_to_openai_tool(self.as_langchain())
+
+    def as_langchain(self) -> StructuredTool:
+        async def invoke(**values):
+            return await self.handler(self.arguments.model_validate(values))
+
+        return StructuredTool.from_function(
+            coroutine=invoke,
+            name=self.name,
+            description=self.description,
+            args_schema=self.input_schema or self.arguments,
+            infer_schema=False,
+            return_direct=self.terminal,
+        )
 
 
 class ToolRegistry:
@@ -136,7 +145,10 @@ class ToolRegistry:
                     },
                 }
             self.executed_calls += 1
-            value = await tool.handler(args)
+            with tracing_context(enabled=False):
+                value = await tool.as_langchain().ainvoke(
+                    args.model_dump(), config={"callbacks": []}
+                )
             json.dumps(value, ensure_ascii=False, allow_nan=False)
             result = {"ok": True, "data": value}
             if self.cache_enabled:

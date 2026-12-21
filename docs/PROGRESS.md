@@ -633,3 +633,39 @@ Skill V0组件8/9、类型/联合7/9；V1组件/类型/联合6/9，报告两组9
 用户明确要求编辑桌面既有OpsPilot-progress-20261215.pptx。该文件与原输出SHA256一致，未发现用户额外保存修改。按演示文稿技能本地导入后定点编辑，保留6页、封面/流程/机制前三页视觉完全一致；第4页更新为自反馈6完整配对子集Token/耗时/模型请求分别减少37.8%/33.0%/31.2%，同时显示全9例联合66.7%对55.6%；第5页展示独立配额案例旧错新对，同时显示整批7/9对6/9和1改善2退步、V1未激活；第6页更新报告协议、Skill适用范围及不重复续跑计划。原生表格、字体、布局、页码保留，讲稿和来源写入原生备注。
 
 工作与备份均在results/advisor-update-20261215T171329，原版original-desktop.pptx；最终项目副本output/OpsPilot-progress-20261215-updated.pptx，验证后复制回用户指定桌面原路径。6页文件结构、原生表格、字体和备注检查通过，重新导入最终文件逐页渲染与已检查预览一致。未声称在PowerPoint原生应用打开。最终桌面SHA256见delivery.json。编辑未恢复任何真实模型实验，STOP与暂停状态继续有效。
+
+
+## 2026-12-21：移除 Skill 进化，保留静态 Skill 与任务内自反馈
+
+用户确认删除先前逐路径列明的五个进化源码：opspilot/evolution/engine.py、learning.py、patches.py、replay.py、review.py。skills.py 保留静态 Markdown 发现、frontmatter 校验和按需正文加载，移除 SQLite SkillStore、候选版本覆盖及历史激活版本加载；沿用模块路径，避免额外迁移。通用 Runtime、Master/Scheduler、自反馈、静态 Skill 注入及摘要审计保留。
+
+CLI 移除 learning-feedback/evolve/validate-skill/rollback；skills 改为静态目录。模式仅 single/fixed/dynamic/feedback，旧 evolved 配置在新任务准入时拒绝。API 移除漏检反馈、导出候选及回滚路由，工作流只接受 benchmark；旧进化/验证作业与旧格式批量作业不能续跑，但记录可读。未知 API 在静态前端挂载前明确返回404。前端改为“静态 Skill”目录及正文查看，清除进化操作和第五模式；四模式批量、取消/跳过已执行步骤、历史档案与诊断调试继续可用。
+
+历史进化/版本对照脚本保留原路径，改为明确拒绝执行的退役入口；report_experiments 的旧混合批次准备/续跑也关闭，保留只读的选样和比较统计函数。skill_learning_trial 保留历史统计与本地评分辅助。未改写任何历史批次、数据库、候选版本或实验报告，不迁移、不删除历史表；原 STOP、USER_PAUSE 与 SKIP_MANIFEST 状态不变，未恢复真实调用。历史档案仍使用 SQLite mode=ro。补回归确认历史候选正文可读取，浏览前后原库 SHA256 一致；诊断会忽略 legacy active_skills 内容，也不创建新的演化版本表。
+
+验收：使用 conda opspilot 的 Python 3.11 执行全量离线测试，184 passed（1.95秒）；模型均为 Mock/脚本替身，包含本地快照工具与评分检查，不是重新运行真实实验。原进化测试改为静态加载、正文不被自动改写、历史版本隔离、旧入口拒绝与静态注入回归，未通过跳过旧测试掩盖导入失败。Ruff check 与91个Python文件格式检查通过；TypeScript/Vite 构建通过；git diff --check通过。
+
+Chrome Playwright 定向验收1 passed（3.2秒）：静态 Skill 页面、移除进化按钮、两案例×dynamic/feedback Mock批量、结果和提示词调试。验收服务独立使用 results/skill-removal-checks-20261221/browser.sqlite3，禁止真实模型，8137端口的临时服务验收后已关闭。首次受沙箱限制无法绑定端口/启动Chrome，获得工具执行权限后完成验收，未重启原有服务。测试临时数据及浏览器输出仅写入本次新建 results/skill-removal-checks-20261221，不覆盖历史测试截图或实验数据。
+
+README、WEB_CONSOLE 与 DESIGN 顶部当前状态同步更新；DESIGN 下文及既有进化研究文档保留为历史设计，不代表当前能力。未训练RL、未发起付费API请求、未提交或推送。
+
+
+## 2026-12-21：LangChain + LangGraph 重构（用户已确认替代旧框架约束）
+
+用户明确确认用 LangChain/LangGraph 重构，并保留动态多Agent、自反馈、静态Skill与历史数据，只运行Mock验证。AGENTS.md同步记录该授权，原“不用LangChain/LangGraph作为核心运行时”的约束已替代；先前移除Skill进化的改动保留，没有恢复进化、旧实验或RL训练。
+
+运行结构：harness/runtime.py由原手写循环改为约97行的图定义和入口；prepare → model → tools/receipt由LangGraph StateGraph推进。harness/execution.py实现四节点的上下文、调用、观测与结果处理，receipts.py独立处理回执JSON修复及有效证据锁定。Master与每个Worker共用编译图，每次调用的AgentExecution独立；Scheduler继续负责Star结构的确定性权限、创建/复用/等待、并发、超时和取消，Master继续决定诊断与反馈动作。没有保留旧执行循环作为备用，也没有将整段旧循环包装成单一图节点。
+
+模型改用LangChain ChatOpenAI.bind_tools/ainvoke与标准消息；工具以StructuredTool注册schema并异步调用，ToolRegistry保留白名单、Pydantic/JSON Schema校验、ToolRejected、超时及静态观测复用。LLMClient在适配边界转换回既有LLMResponse/JSON轨迹协议，使现有Mock、用量记录、API/SSE和历史记录继续可用。补齐旧assistant消息省略content的转换，以及LangChain invalid_tool_calls的原始无效参数反馈，避免无效调用被静默吞掉或导致下一轮消息转换失败。有效工具JSON参数可能由框架重新格式化，语义不变。
+
+保持OpenAI兼容服务的Chat Completions接口，显式输出上限经HTTP extra_body传递max_tokens，避免框架改写为max_completion_tokens后影响既有兼容服务。SDK重试仍由原配置控制、默认0；无额外图节点重试。默认不使用LangGraph的25次图步限制，使用独立超时/取消及明确配置的可选业务限额。没有引入Checkpoint、重启恢复、云服务或额外中间件；LangSmith追踪在图、模型和工具入口明确关闭，记录仍写本地SQLite。
+
+新会话及run_started标记langchain-langgraph，事件增加graph_node，run_finished保存实际graph_path；原事件种类、会话/工具标识及用量口径保留。网页新增“诊断调试面板 → 运行图”，展示本次引擎、Agent节点、实际路径和事件；旧轨迹没有图信息时明确提示，不用当前图补造历史执行。README、DESIGN、WEB_CONSOLE同步更新；DESIGN现在按当前源码描述调用链、图、静态Skill、评分隔离与阅读顺序。
+
+依赖已安装到指定conda opspilot（Python3.11）：langchain 1.7.1、langgraph 1.3.5、langchain-openai 1.8.11、langchain-core 1.9.6；pyproject.toml登记所需依赖。pip check通过。依赖下载缓存和本次临时数据均在新建results/langgraph-refactor-checks内，没有改动既有实验数据库、Skill版本、统计报告、STOP或USER_PAUSE文件。
+
+验收实际结果：全量离线测试188 passed（2.77秒）；最后仅调整测试with格式后模型适配专项10 passed（0.35秒）。94个Python文件Ruff格式检查与Ruff check通过，git diff --check通过，TypeScript/Vite构建通过。原四模式、动态创建与Skill注入、自反馈开关、权限/缓存、取消/超时、回执修复及历史数据库只读回归全部通过。新增图回归覆盖35次工具取证/36次模型调用超过默认图限制、同一编译图的并发运行隔离，以及通过真实LangChain消息/工具绑定与底层SDK Mock传输完成动态自反馈诊断，核对实际Token和模型请求数。另用httpx.MockTransport验证实际HTTP body的max_tokens与无效工具参数往返；这些均未访问真实模型。
+
+Chrome Playwright最终定向验收1 passed（2.9秒）：静态Skill、两案例×dynamic/feedback的Mock批量、结构化报告/提示词调试及实际prepare → model图路径。服务使用独立results/langgraph-refactor-checks/browser-final.sqlite3、仅本机8138端口、真实模型关闭；验收后已关闭本次临时进程，没有重启用户原有服务。第一次运行图验收记录保留在browser-tests，最终记录保留在browser-final-tests，未覆盖历史截图或实验数据。
+
+未训练RL、未调用真实模型、未重新运行既有实验；未提交或推送。当前只证明框架迁移后的工程行为通过Mock/离线验证，不声称诊断效果提升或已验证所有真实模型提供方。

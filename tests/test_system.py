@@ -9,15 +9,11 @@ from fastapi.testclient import TestClient
 from opspilot.api.app import create_app
 from opspilot.environments.mock import MockEnvironment
 from opspilot.evaluation.splits import DatasetSplits
-from opspilot.evolution.engine import EvolutionEngine
-from opspilot.evolution.replay import validate_candidate
-from opspilot.evolution.skills import SkillLoader, SkillStore
 from opspilot.feedback.controller import FeedbackStatus
 from opspilot.harness.agent import AgentSpec, AgentTask
 from opspilot.harness.mock_model import MockModel, response
 from opspilot.orchestration.scheduler import Scheduler
 from opspilot.orchestration.service import DiagnosisService, Mode, RunConfig
-from tests.evolution_fixtures import missed_pool_source
 
 
 @pytest.mark.parametrize("mode", list(Mode))
@@ -29,7 +25,7 @@ async def test_modes_persist_report_and_trace(tmp_path, mode):
     events = service.events.session_events(result["id"])
     assert events and {e["data"]["session_id"] for e in events} == {result["id"]}
     assert result["metrics"]["model_calls"] > 0
-    assert bool(result.get("feedback")) == (mode in {Mode.FEEDBACK, Mode.EVOLVED})
+    assert bool(result.get("feedback")) == (mode == Mode.FEEDBACK)
     reopened = DiagnosisService(tmp_path / "db.sqlite3")
     assert reopened.sessions.get(result["id"])["report"] == result["report"]
 
@@ -88,63 +84,9 @@ async def test_feedback_rejects_before_observation():
     await scheduler.close()
 
 
-def markdown(body="Check observations", name="test-evidence"):
-    return f"---\nname: {name}\ndescription: Evidence\nkind: diagnostic\n---\n{body}"
-
-
-def test_skill_gate_and_rollback(tmp_path):
-    store = SkillStore(tmp_path / "db.sqlite3")
-    first = store.propose(markdown(), {"sessions": ["s"]})
-    with pytest.raises(ValueError):
-        store.rollback(first)
-    assert store.decide(
-        first,
-        baseline_version=None,
-        baseline_scores=[0],
-        candidate_scores=[1],
-        validation_ids=["v"],
-    )
-    second = store.propose(markdown("Changed"), {"sessions": ["s"]})
-    assert not store.decide(
-        second,
-        baseline_version=first,
-        baseline_scores=[1],
-        candidate_scores=[0],
-        validation_ids=["v"],
-    )
-    with pytest.raises(ValueError):
-        store.rollback(second)
-    store.rollback(first)
-    assert store.active()[0]["id"] == first
-    assert SkillLoader(tmp_path / "empty", store).load("test-evidence") == markdown()
-    assert store.get(first)["markdown"] == markdown()
-
-
-async def test_evolution_rejects_test_feedback_and_split_overlap(tmp_path):
+def test_dataset_split_overlap_is_rejected():
     with pytest.raises(ValueError):
         DatasetSplits(accumulation=["a"], test=["a"])
-    service = DiagnosisService(tmp_path / "db.sqlite3")
-    run = await service.run(MockModel(), MockEnvironment(), RunConfig(split="test", case_id="x"))
-    with pytest.raises(ValueError):
-        await EvolutionEngine(service).propose(MockModel(), [run["id"]])
-    accumulation = await missed_pool_source(service)
-    candidates = await EvolutionEngine(service).propose(MockModel(), [accumulation["id"]])
-    assert candidates and service.skills.active() == []
-    record = lambda score: {
-        "status": "completed",
-        "score": score,
-        "model_calls": 10,
-        "problem_family": "connection_pool_exhaustion",
-    }
-    evaluator = AsyncMock(side_effect=[record(0), record(1), record(1), record(0)])
-    result = await validate_candidate(
-        EvolutionEngine(service),
-        candidates[0],
-        DatasetSplits(accumulation=["a"], validation=["v", "c"], test=["t"]),
-        evaluator,
-        confirmation_ids=["c"],
-    )
-    assert result["accepted"] and evaluator.await_count == 4
 
 
 def test_api_sessions_events_and_real_disabled(tmp_path):
@@ -165,7 +107,7 @@ def test_api_sessions_events_and_real_disabled(tmp_path):
         with client.stream("GET", f"/api/sessions/{run}/stream") as stream:
             data = "".join(stream.iter_text())
         assert "event: trace" in data and "event: done" in data
-        assert client.post("/api/skills/999/rollback").status_code == 422
+        assert client.post("/api/skills/999/rollback").status_code == 404
 
 
 @pytest.mark.skipif(

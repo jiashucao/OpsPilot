@@ -91,54 +91,6 @@ class MockModel:
                 name, args = actions[index]
                 return response(name=name, arguments=args)
             return response("合成演示诊断完成")
-        if "submit_candidate" in names:
-            context = next(
-                json.loads(m["content"])
-                for m in messages
-                if m["role"] == "user"
-                and m.get("content", "").lstrip().startswith("{")
-                and '"current_skills"' in m["content"]
-            )
-            skill = next(
-                (s for s in context["current_skills"] if s["name"] == "collaboration-evidence"),
-                None,
-            )
-            signal = (
-                context["confirmed_missed_issues"][0]
-                if context.get("confirmed_missed_issues")
-                else None
-            )
-            if not outputs and signal:
-                return response(
-                    name="submit_candidate",
-                    arguments={
-                        "skill_name": "collaboration-evidence",
-                        "base_digest": skill["base_digest"] if skill else None,
-                        **(
-                            {}
-                            if skill
-                            else {
-                                "kind": "collaboration",
-                                "description": "连接池问题的协作核验经验",
-                            }
-                        ),
-                        "changes": [
-                            {
-                                "action": "add",
-                                "rule_id": "POOL-CROSS-CHECK",
-                                "source_sessions": sorted(
-                                    {signal["source_session_id"], signal["observation_session_id"]}
-                                ),
-                                "feedback_id": signal["id"],
-                                "evidence": signal["evidence"],
-                                "condition": "出现获取连接超时且连接池利用率达到上限",
-                                "instruction": "对照调用方连接池与数据库容量，避免直接把超时归因于数据库饱和。",
-                                "verification": "连接池指标与连接超时日志相互印证。",
-                            }
-                        ],
-                    },
-                )
-            return response("没有可提交的新局部经验，保留现有技能")
         if not outputs and "query_metrics" in names:
             return response(name="query_metrics", arguments={"service": "checkout"})
         if (

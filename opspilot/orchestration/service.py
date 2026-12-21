@@ -7,7 +7,7 @@ from uuid import uuid4
 
 from pydantic import BaseModel, Field
 
-from opspilot.evolution.skills import SkillLoader, SkillStore
+from opspilot.evolution.skills import SkillLoader
 from opspilot.harness.agent import AgentSpec, AgentTask
 from opspilot.harness.budget import Budget, BudgetedModel
 from opspilot.harness.runtime import AgentRuntime
@@ -23,7 +23,6 @@ class Mode(StrEnum):
     FIXED = "fixed"
     DYNAMIC = "dynamic"
     FEEDBACK = "feedback"
-    EVOLVED = "evolved"
 
 
 class RunConfig(BaseModel):
@@ -49,10 +48,9 @@ class DiagnosisService:
         self.db = Path(db)
         self.sessions = Sessions(db)
         self.events = SQLiteEventStore(db)
-        self.skills = SkillStore(db)
         self.skills_dir = skills_dir
 
-    async def run(self, model, environment, config=None, *, session_id=None, skill_overrides=None):
+    async def run(self, model, environment, config=None, *, session_id=None):
         config = config or RunConfig()
         if config.split != "demo":
             self.sessions.bind_splits({config.split: [config.case_id]})
@@ -65,6 +63,7 @@ class DiagnosisService:
             if isinstance(getattr(model, "model", None), str)
             else type(model).__name__,
             "environment": type(environment).__name__,
+            "runtime": "langchain-langgraph",
         }
         self.sessions.put(sid, "running", payload)
         scoped = SessionEvents(self.events, sid)
@@ -77,12 +76,8 @@ class DiagnosisService:
         state, error = "failed", None
         try:
             async with asyncio.timeout(config.timeout):
-                if config.mode in {Mode.DYNAMIC, Mode.FEEDBACK, Mode.EVOLVED}:
-                    skills = SkillLoader(
-                        self.skills_dir,
-                        self.skills if config.mode == Mode.EVOLVED else None,
-                        overrides=skill_overrides,
-                    )
+                if config.mode in {Mode.DYNAMIC, Mode.FEEDBACK}:
+                    skills = SkillLoader(self.skills_dir)
                     master = Master(
                         model,
                         environment,

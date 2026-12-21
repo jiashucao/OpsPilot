@@ -1,4 +1,4 @@
-"""网页手动触发进化与批量评测，复用核心服务；所有付费动作均由明确POST启动。"""
+"""网页手动触发批量评测，复用核心服务；所有付费动作均由明确POST启动。"""
 
 import asyncio
 import hashlib
@@ -10,23 +10,17 @@ from typing import Literal
 from uuid import uuid4
 
 from fastapi import HTTPException
-from fastapi.responses import Response
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from opspilot.config import Settings
 from opspilot.environments.cloudops import CloudOpsEnvironment
 from opspilot.environments.mock import MockEnvironment
 from opspilot.evaluation.cloudops import CloudOpsEvaluator
-from opspilot.evaluation.splits import DatasetSplits
-from opspilot.evolution.engine import EvolutionEngine
-from opspilot.evolution.learning import MissedIssueInput, record_missed_issue, stored_feedback
-from opspilot.evolution.replay import validate_candidate
-from opspilot.evolution.review import review_diagnosis
 from opspilot.evolution.skills import SkillLoader
 from opspilot.harness.errors import model_error_details
 from opspilot.harness.llm.client import LLMClient
 from opspilot.harness.mock_model import MockModel
-from opspilot.orchestration.service import DiagnosisService, Mode, RunConfig
+from opspilot.orchestration.service import Mode, RunConfig
 from opspilot.persistence.jobs import JobStore
 
 
@@ -44,15 +38,12 @@ class ModelOptions(BaseModel):
 
 
 class WorkflowRequest(BaseModel):
-    kind: Literal["review", "evolve", "validate", "benchmark"]
+    model_config = ConfigDict(extra="forbid")
+    kind: Literal["benchmark"]
     backend: Literal["mock", "real"] = "mock"
-    session_ids: list[str] = Field(default_factory=list)
-    version: int | None = None
     case_ids: list[str] = Field(default_factory=list)
-    confirmation_ids: list[str] = Field(default_factory=list)
-    modes: list[Literal["single", "fixed", "dynamic", "feedback", "evolved"]] = ["dynamic"]
-    config: RunConfig = Field(default_factory=lambda: RunConfig(mode="evolved", split="validation"))
-    archive: str | None = None
+    modes: list[Literal["single", "fixed", "dynamic", "feedback"]] = ["dynamic"]
+    config: RunConfig = Field(default_factory=lambda: RunConfig(split="validation"))
     model_options: ModelOptions = Field(default_factory=ModelOptions)
 
 
@@ -88,7 +79,7 @@ def workflow_fingerprint(service):
     for path in sorted(root.rglob("*.py")):
         digest.update(str(path.relative_to(root)).encode())
         digest.update(path.read_bytes())
-    loader = SkillLoader(service.skills_dir, service.skills)
+    loader = SkillLoader(service.skills_dir)
     for meta in sorted(loader.catalog(), key=lambda m: m["name"]):
         digest.update(loader.load(meta["name"]).encode())
     return digest.hexdigest()
@@ -209,139 +200,20 @@ def install_workflows(app, service, tasks, *, allow_real, benchmark_root):
             await asyncio.gather(tasks[job_id], return_exceptions=True)
         return job(job_id) if row["status"] in {"running", "queued"} else row
 
-    @app.get("/api/sessions/{sid}/learning-feedback")
-    async def feedback(sid: str):
-        try:
-            service.sessions.get(sid)
-        except KeyError:
-            raise HTTPException(404, "Session not found") from None
-        return stored_feedback(service, sid)
-
-    @app.post("/api/sessions/{sid}/learning-feedback")
-    async def confirm_feedback(sid: str, body: MissedIssueInput):
-        try:
-            # 此入口的确认者是用户，不能伪装成评测器自动确认。
-            return record_missed_issue(service, sid, {**body.model_dump(), "confirmed_by": "human"})
-        except KeyError:
-            raise HTTPException(404, "Session not found") from None
-        except ValueError:
-            raise HTTPException(
-                422, "只接受已完成积累任务，以及同案例实际工具输出中的单行证据。"
-            ) from None
-
-    @app.get("/api/skills/{version}/export")
-    async def export(version: int):
-        try:
-            row = service.skills.get(version)
-        except ValueError:
-            raise HTTPException(404, "Skill version not found") from None
-        return Response(
-            row["markdown"],
-            media_type="text/markdown",
-            headers={"Content-Disposition": f'attachment; filename="{row["name"]}-v{version}.md"'},
-        )
-
     async def launch(body: WorkflowRequest, existing=None):
         if body.backend == "real" and not allow_real:
             raise HTTPException(403, "Real API disabled by server")
-        if body.kind in {"review", "validate"} and (not benchmark_root or body.backend != "real"):
-            raise HTTPException(
-                422, "此操作需要真实模型与已配置的Cloud-OpsBench；Mock不能冒充真实评测。"
-            )
-        if body.kind == "review":
-            if len(body.session_ids) != 1:
-                raise HTTPException(422, "复核每次选择一个积累任务。")
-            try:
-                source = service.sessions.get(body.session_ids[0])
-            except KeyError:
-                raise HTTPException(404, "Source session not found") from None
-            if (
-                source["status"] != "completed"
-                or source["config"]["split"] != "accumulation"
-                or source.get("environment") != "CloudOpsEnvironment"
-            ):
-                raise HTTPException(
-                    422, "只允许复核已完成的Cloud-OpsBench积累任务；验证集/最终测试集不可学习。"
-                )
-            reference = CloudOpsEvaluator(benchmark_root).reference(source["config"]["case_id"])
-            report = source.get("report") or {}
-            if (
-                report.get("component") == reference["fault_object"]
-                and report.get("fault_type") == reference["root_cause"]
-            ):
-                raise HTTPException(
-                    422, "该任务最终答案已正确，不能自动标为漏检；可人工反馈其他未发现问题。"
-                )
-        if body.kind == "evolve":
-            if not body.session_ids or len(set(body.session_ids)) != len(body.session_ids):
-                raise HTTPException(422, "选择1至3个不同的积累来源任务。")
-            inputs = set(body.session_ids)
-            try:
-                for sid in body.session_ids:
-                    source = service.sessions.get(sid)
-                    if source["config"]["split"] != "accumulation":
-                        raise ValueError
-                    for f in stored_feedback(service, sid):
-                        inputs.add(f["observation_session_id"])
-            except (KeyError, ValueError):
-                raise HTTPException(422, "只允许选择积累任务。") from None
-            if len(inputs) > 6:
-                raise HTTPException(422, "本批来源与复核会话超过6条，请拆成多批，避免截断来源。")
-        if body.kind in {"benchmark", "validate"}:
-            if (
-                not body.case_ids
-                or len(set(body.case_ids)) != len(body.case_ids)
-                or not body.modes
-                or len(set(body.modes)) != len(body.modes)
-            ):
-                raise HTTPException(422, "案例与模式必须非空且不重复。")
-            if body.config.split == "demo" and body.kind == "benchmark":
-                raise HTTPException(422, "批量实验请显式指定积累、验证或最终测试用途。")
-        if body.archive and body.kind != "validate":
-            raise HTTPException(422, "历史实验库目前仅以独立副本执行Skill验证，不能原地修改。")
+        if (
+            not body.case_ids
+            or len(set(body.case_ids)) != len(body.case_ids)
+            or not body.modes
+            or len(set(body.modes)) != len(body.modes)
+        ):
+            raise HTTPException(422, "案例与模式必须非空且不重复。")
+        if body.config.split == "demo":
+            raise HTTPException(422, "批量实验请显式指定积累、验证或最终测试用途。")
         jid = existing["id"] if existing else "job-" + uuid4().hex
         target = service
-        if existing and body.archive:
-            saved_db = Path(existing["database"]).resolve()
-            if not saved_db.is_relative_to(project_results.resolve()) or not saved_db.is_file():
-                raise HTTPException(422, "验证副本不可用")
-            target = DiagnosisService(saved_db, service.skills_dir)
-        elif body.archive:
-            path = archive_path(body.archive)
-            dest = project_results / "web-jobs" / jid
-            dest.mkdir(parents=True)
-            with (
-                closing(
-                    sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)
-                ) as source_db,
-                closing(sqlite3.connect(dest / "sessions.sqlite3")) as target_db,
-            ):
-                source_db.backup(target_db)
-            target = DiagnosisService(dest / "sessions.sqlite3", service.skills_dir)
-        if body.kind == "validate":
-            try:
-                version = target.skills.get(body.version)
-                if version["status"] != "candidate":
-                    raise ValueError
-                sources = [
-                    target.sessions.get(s)
-                    for s in json.loads(version["provenance"]).get("sessions", [])
-                ]
-                splits = DatasetSplits(
-                    accumulation=sorted({s["config"]["case_id"] for s in sources}),
-                    validation=body.case_ids,
-                )
-                if (
-                    not sources
-                    or not set(body.confirmation_ids) < set(body.case_ids)
-                    or not body.confirmation_ids
-                ):
-                    raise ValueError
-            except (KeyError, ValueError, TypeError):
-                raise HTTPException(
-                    422,
-                    "需要候选版本、完整积累来源及互不重叠的验证/独立确认案例；历史库请选择含原始复核轨迹的来源库。",
-                ) from None
         if body.backend == "real":
             try:
                 settings = Settings().model_copy(update=body.model_options.settings())
@@ -374,24 +246,11 @@ def install_workflows(app, service, tasks, *, allow_real, benchmark_root):
             payload["source_hash"] = workflow_fingerprint(target)
         jobs.put(jid, "queued", payload)
 
-        before_learning = {r["id"] for r in target.sessions.list()}
-
-        def learning_sessions():
-            return [
-                r
-                for r in target.sessions.list()
-                if r["id"] not in before_learning
-                and (
-                    r.get("role") == "offline_accumulation_review"
-                    or r.get("config", {}).get("split") == "evolution"
-                )
-            ]
-
         async def execute(model):
             jobs.put(jid, "running", payload)
             rows = list(payload.get("rows", []))
 
-            async def diagnose(case, arm, override=None, mode="evolved"):
+            async def diagnose(case, arm, mode):
                 cached = next((r for r in rows if r["case_id"] == case and r["arm"] == arm), None)
                 if cached is not None:
                     return cached
@@ -401,10 +260,7 @@ def install_workflows(app, service, tasks, *, allow_real, benchmark_root):
                     update={
                         "mode": Mode(mode),
                         "case_id": case,
-                        "split": "validation" if body.kind == "validate" else body.config.split,
-                        "explicit_feedback": False
-                        if body.kind == "validate" and body.config.explicit_feedback is None
-                        else body.config.explicit_feedback,
+                        "split": body.config.split,
                     }
                 )
                 evaluator = CloudOpsEvaluator(benchmark_root) if benchmark_root else None
@@ -422,7 +278,6 @@ def install_workflows(app, service, tasks, *, allow_real, benchmark_root):
                         environment,
                         config,
                         session_id=sid,
-                        skill_overrides=[override] if override else None,
                     )
                 )
                 tasks[sid] = child
@@ -465,8 +320,7 @@ def install_workflows(app, service, tasks, *, allow_real, benchmark_root):
                     summary=aggregate(rows),
                     progress={
                         "completed": len(rows),
-                        "planned": len(body.case_ids)
-                        * (2 if body.kind == "validate" else len(body.modes)),
+                        "planned": len(body.case_ids) * len(body.modes),
                     },
                 )
                 jobs.put(jid, "running", payload)
@@ -505,49 +359,10 @@ def install_workflows(app, service, tasks, *, allow_real, benchmark_root):
                         raise ValueError("Existing diagnosis is still active")
                     await save_run(partial, payload["active_case_id"], payload["active_arm"])
 
-            if body.kind == "review":
-                sid = body.session_ids[0]
-                source = target.sessions.get(sid)
-                evaluator = CloudOpsEvaluator(benchmark_root)
-                reference = evaluator.reference(source["config"]["case_id"])
-                result = await review_diagnosis(
-                    target,
-                    model,
-                    CloudOpsEnvironment(
-                        benchmark_root, source["config"]["case_id"], source["query"]
-                    ),
-                    sid,
-                    {"component": reference["fault_object"], "fault_type": reference["root_cause"]},
-                    timeout=body.config.timeout,
-                )
-            elif body.kind == "evolve":
-                result = {
-                    "versions": await EvolutionEngine(target).propose(model, sorted(inputs)),
-                    "active": False,
-                }
-            elif body.kind == "validate":
-                markdown = version["markdown"]
-
-                async def compare(case, override):
-                    return await diagnose(
-                        case, "candidate" if override == markdown else "baseline", override
-                    )
-
-                result = await validate_candidate(
-                    EvolutionEngine(target),
-                    body.version,
-                    splits,
-                    compare,
-                    confirmation_ids=body.confirmation_ids,
-                )
-            else:
-                for case in body.case_ids:
-                    for mode in body.modes:
-                        await diagnose(case, mode, mode=mode)
-                result = {"summary": aggregate(rows)}
-            payload.update(result=result, active_session_id=None)
-            if body.kind in {"review", "evolve"}:
-                payload["learning_sessions"] = learning_sessions()
+            for case in body.case_ids:
+                for mode in body.modes:
+                    await diagnose(case, mode, mode=mode)
+            payload.update(result={"summary": aggregate(rows)}, active_session_id=None)
             jobs.put(jid, "completed", payload)
 
         async def guarded():
@@ -572,20 +387,6 @@ def install_workflows(app, service, tasks, *, allow_real, benchmark_root):
                     },
                 )
             finally:
-                if body.kind in {"review", "evolve"}:
-                    saved = jobs.get(jid)
-                    jobs.put(
-                        jid,
-                        saved["status"],
-                        {
-                            **{
-                                k: v
-                                for k, v in saved.items()
-                                if k not in {"id", "status", "created"}
-                            },
-                            "learning_sessions": learning_sessions(),
-                        },
-                    )
                 tasks.pop(jid, None)
 
         tasks[jid] = asyncio.create_task(guarded())
@@ -598,14 +399,16 @@ def install_workflows(app, service, tasks, *, allow_real, benchmark_root):
     @app.post("/api/jobs/{job_id}/resume", status_code=202)
     async def resume_job(job_id: str):
         saved = job(job_id)
-        if saved["status"] not in {"failed", "cancelled", "interrupted"} or saved["kind"] not in {
-            "benchmark",
-            "validate",
-        }:
-            raise HTTPException(
-                409, "只允许继续已停止的批量实验/验证；已执行步骤（含失败）不会重跑。"
-            )
-        return await launch(WorkflowRequest.model_validate(saved["request"]), existing=saved)
+        if (
+            saved["status"] not in {"failed", "cancelled", "interrupted"}
+            or saved["kind"] != "benchmark"
+        ):
+            raise HTTPException(409, "只允许继续已停止的批量实验；已执行步骤（含失败）不会重跑。")
+        try:
+            request = WorkflowRequest.model_validate(saved["request"])
+        except ValueError:
+            raise HTTPException(409, "历史任务配置已不受支持；保留原记录，不能续跑。") from None
+        return await launch(request, existing=saved)
 
     @app.get("/api/jobs/{job_id}/sessions/{sid}")
     async def inspect_job_session(job_id: str, sid: str):
