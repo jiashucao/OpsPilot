@@ -17,6 +17,7 @@ from opspilot.api.mcp_config import MCPEnvironment, MCPSettings, install_mcp_con
 from opspilot.api.workflows import ModelOptions, install_workflows
 from opspilot.environments.cloudops import CloudOpsEnvironment
 from opspilot.environments.mock import MockEnvironment
+from opspilot.environments.taxonomy import NORMALIZATION_VERSION
 from opspilot.evaluation.catalog import case_catalog
 from opspilot.evaluation.cloudops import CloudOpsEvaluator
 from opspilot.evolution.skills import SkillLoader
@@ -88,6 +89,7 @@ def create_app(db="results/opspilot.sqlite3", *, allow_real=False, benchmark_roo
                         "case_id": row["config"]["case_id"],
                         "status": row["status"],
                         "report": row.get("report"),
+                        "scoring_version": NORMALIZATION_VERSION,
                     },
                     sort_keys=True,
                     ensure_ascii=False,
@@ -223,6 +225,7 @@ def create_app(db="results/opspilot.sqlite3", *, allow_real=False, benchmark_roo
                         "case_id": row["config"].get("case_id"),
                         "status": row["status"],
                         "report": row.get("report"),
+                        "scoring_version": NORMALIZATION_VERSION,
                     },
                     sort_keys=True,
                     ensure_ascii=False,

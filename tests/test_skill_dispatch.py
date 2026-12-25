@@ -13,7 +13,7 @@ from opspilot.orchestration.service import DiagnosisService, RunConfig
 async def test_spawn_requires_deliberate_selection_and_injects_chosen_skill():
     loader = SkillLoader("skills")
     master = Master(MockModel(), MockEnvironment(), None, skill_loader=loader)
-    args = {"name": "worker", "system_prompt": "核查", "task": "检查日志", "tools": ["query_logs"]}
+    args = {"name": "worker", "expert_id": "application_logs", "task": "检查日志"}
     result = await master.registry.execute(
         "spawn_agent", json.dumps(args), master.registry.names(), 1
     )

@@ -111,7 +111,11 @@ async def test_subtask_receives_expectation_and_returns_validated_response():
         "CPU above 90%",
     )
     results = await scheduler.wait([])
-    assert results["worker"]["task_response"] == reply
+    assert results["worker"]["task_response"] == {
+        **reply,
+        "critical_findings": [],
+        "decision_gaps": [],
+    }
     sent = client.chat.call_args.kwargs["messages"]
     assert "CPU above 90%" in str(sent) and "CPU saturated" in str(sent)
     await scheduler.close()
@@ -196,7 +200,7 @@ def test_extra_structured_fields_do_not_discard_valid_receipt():
         "summary_note": "Additional observed information",
     }
     result = TaskResponse.from_answer(json.dumps(value))
-    assert result.model_dump() == value
+    assert result.model_dump() == {**value, "critical_findings": [], "decision_gaps": []}
     assert result.brief()["additional_field_count"] == 2
     assert "summary_note" in result.brief()["additional_fields"]
     with pytest.raises(ValueError):
@@ -232,11 +236,15 @@ async def test_json_worker_does_not_send_raw_text_to_master(tmp_path):
     )
     valid = (await master.scheduler.wait([]))["valid"]
     assert valid["state"] == "completed" and valid["answer"] is None
-    assert valid["task_response"] == value
+    assert valid["task_response"] == {**value, "critical_findings": [], "decision_gaps": []}
     assert master.working_state()["agents"][0]["answer_excerpt"] is None
     master.scheduler.assign("valid", AgentTask(description="new task"), evidence_gap="Need logs")
     invalid = (await master.scheduler.wait([]))["valid"]
-    assert invalid["state"] == "completed" and invalid["task_response"] == value
+    assert invalid["state"] == "completed" and invalid["task_response"] == {
+        **value,
+        "critical_findings": [],
+        "decision_gaps": [],
+    }
     assert invalid["answer"] is None
     assert "UNSTRUCTURED_PROSE" not in str(master.working_state())
     assert "UNSTRUCTURED_PROSE" in str(store.get_events(invalid["run_id"]))

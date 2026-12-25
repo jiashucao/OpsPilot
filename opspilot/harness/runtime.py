@@ -20,7 +20,7 @@ class ChatModel(Protocol):
 
 
 class EventStore(Protocol):
-    def append(self, event: AgentEvent) -> None: ...
+    def append(self, event: AgentEvent) -> int | None: ...
 
 
 def build_agent_graph():
@@ -61,9 +61,11 @@ class AgentRuntime:
         event_store: EventStore | None = None,
         context_provider=None,
         tools_provider=None,
+        context_recent_blocks=1,
     ):
         self.llm, self.tools, self.event_store = llm, tools, event_store
         self.context_provider, self.tools_provider = context_provider, tools_provider
+        self.context_recent_blocks = context_recent_blocks
         self.events: list[AgentEvent] = []
         self.graph = AGENT_GRAPH
 

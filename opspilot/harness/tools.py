@@ -56,6 +56,7 @@ class ToolRegistry:
         self._cache_locks = {}
         self.cache_hits = 0
         self.executed_calls = 0
+        self.on_execute = None
 
     def names(self) -> tuple[str, ...]:
         return tuple(self._tools)
@@ -145,6 +146,8 @@ class ToolRegistry:
                     },
                 }
             self.executed_calls += 1
+            if self.on_execute is not None:
+                self.on_execute(name, source)
             with tracing_context(enabled=False):
                 value = await tool.as_langchain().ainvoke(
                     args.model_dump(), config={"callbacks": []}

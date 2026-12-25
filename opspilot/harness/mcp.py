@@ -66,6 +66,7 @@ class MCPConnection:
                     "CheckNodeServiceStatus",
                     "GetClusterConfiguration",
                     "ListCodeFiles",
+                    "GetSourceCode",
                     "ReadCodeFile",
                     "SearchCode",
                 }

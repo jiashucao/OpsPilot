@@ -7,13 +7,18 @@ from uuid import uuid4
 
 from pydantic import BaseModel, Field
 
+from opspilot.environments.taxonomy import MECHANISM_GUIDANCE, NORMALIZATION_VERSION
 from opspilot.evolution.skills import SkillLoader
 from opspilot.harness.agent import AgentSpec, AgentTask
 from opspilot.harness.budget import Budget, BudgetedModel
+from opspilot.harness.evidence import decision_evidence
+from opspilot.harness.reports import original_report, report_json_text
 from opspilot.harness.runtime import AgentRuntime
+from opspilot.orchestration.experts import EXPERT_POOL_VERSION, EXPERTS, expert_catalog
 from opspilot.orchestration.master import Master, report_schema
 from opspilot.orchestration.policy import DelegationPolicy
 from opspilot.orchestration.scheduler import Scheduler
+from opspilot.persistence.baseline import TRACE_VERSION, BaselineTrace, provenance
 from opspilot.persistence.events import SQLiteEventStore
 from opspilot.persistence.sessions import SessionEvents, Sessions
 
@@ -44,10 +49,10 @@ class RunConfig(BaseModel):
 
 
 class DiagnosisService:
-    def __init__(self, db="results/opspilot.sqlite3", skills_dir="skills"):
+    def __init__(self, db="results/opspilot.sqlite3", skills_dir="skills", *, event_listener=None):
         self.db = Path(db)
         self.sessions = Sessions(db)
-        self.events = SQLiteEventStore(db)
+        self.events = SQLiteEventStore(db, listener=event_listener)
         self.skills_dir = skills_dir
 
     async def run(self, model, environment, config=None, *, session_id=None):
@@ -68,6 +73,22 @@ class DiagnosisService:
         self.sessions.put(sid, "running", payload)
         scoped = SessionEvents(self.events, sid)
         budget = Budget(config.max_model_calls, config.max_tool_calls, config.max_tokens)
+        payload["baseline_trace_version"] = TRACE_VERSION
+        trace = BaselineTrace(
+            scoped,
+            {
+                "episode_id": sid,
+                **payload,
+                "scoring_version": NORMALIZATION_VERSION,
+                "expert_pool_version": EXPERT_POOL_VERSION,
+                "expert_pool": expert_catalog(),
+                "environment_provenance": getattr(environment, "provenance", None),
+                "provenance": provenance(model, self.skills_dir),
+            },
+            {"query": environment.query, "context": environment.context},
+        )
+        trace.budget = budget
+        scoped = trace
         model = BudgetedModel(model, budget)
         report, result = None, None
         created = peak = 0
@@ -94,6 +115,13 @@ class DiagnosisService:
                         worker_max_tokens=config.worker_max_tokens,
                     )
                     diagnostic_registry = master.scheduler.registry
+                    trace.master = master
+                    diagnostic_registry.on_execute = trace.handler_started
+                    payload.update(
+                        expert_pool_version=EXPERT_POOL_VERSION,
+                        expert_pool=expert_catalog(diagnostic_registry.names()),
+                    )
+                    self.sessions.put(sid, "running", payload)
                     master.registry.budget = budget
                     master.scheduler.registry.budget = budget
                     result = await master.run(environment.query, config.max_steps)
@@ -103,6 +131,7 @@ class DiagnosisService:
                 else:
                     registry = environment.registry()
                     diagnostic_registry = registry
+                    registry.on_execute = trace.handler_started
                     registry.cache_enabled = config.reuse_static_observations and getattr(
                         environment, "is_static", False
                     )
@@ -115,6 +144,14 @@ class DiagnosisService:
                             + json.dumps(
                                 getattr(environment, "fault_types", ()), ensure_ascii=False
                             )
+                            + "\n组件从全局公开目录选择（空目录时按已观测名称填写）："
+                            + json.dumps(getattr(environment, "components", ()), ensure_ascii=False)
+                            + "\n全局公开类型定义与目标类别："
+                            + json.dumps(
+                                getattr(environment, "fault_contracts", {}), ensure_ascii=False
+                            )
+                            + "\n"
+                            + MECHANISM_GUIDANCE
                         ),
                         tools=registry.names(),
                         max_steps=config.max_steps,
@@ -124,23 +161,25 @@ class DiagnosisService:
                             model,
                             registry,
                             scoped,
-                            max_agents=2,
+                            max_agents=config.max_agents,
                             concurrency=config.concurrency,
                             timeout=config.timeout,
                         )
                         try:
-                            for name in ["symptom-check", "cause-check"]:
+                            payload.update(
+                                expert_pool_version=EXPERT_POOL_VERSION,
+                                expert_pool=expert_catalog(registry.names()),
+                            )
+                            self.sessions.put(sid, "running", payload)
+                            for expert in EXPERTS:
+                                if not expert.available_tools(registry.names()):
+                                    continue
                                 scheduler.spawn(
-                                    spec.model_copy(
-                                        update={
-                                            "name": name,
-                                            "system_prompt": spec.system_prompt
-                                            + (
-                                                "固定角色：核查症状与指标。"
-                                                if name == "symptom-check"
-                                                else "固定角色：核查根因及反证。"
-                                            ),
-                                        }
+                                    expert.spec(
+                                        expert.id,
+                                        registry.names(),
+                                        max_steps=config.max_steps,
+                                        max_tokens=config.worker_max_tokens,
                                     ),
                                     AgentTask(
                                         description=environment.query, context=environment.context
@@ -148,11 +187,21 @@ class DiagnosisService:
                                 )
                             observations = await scheduler.wait([])
                             context = json.dumps(observations, ensure_ascii=False)
-                            result = await AgentRuntime(model, registry, scoped).run(
-                                spec, AgentTask(description=environment.query, context=context)
-                            )
-                            created, peak = scheduler.created, scheduler.peak
+                            result = await AgentRuntime(
+                                model,
+                                registry,
+                                scoped,
+                                context_provider=lambda: {
+                                    "decision_evidence": decision_evidence(
+                                        scheduler.attempts.values()
+                                    )
+                                },
+                                # 专家台账不包含汇总Agent自己的取证，保留其完整工具轮次。
+                                context_recent_blocks=None,
+                            ).run(spec, AgentTask(description=environment.query, context=context))
                         finally:
+                            created, peak = scheduler.created, scheduler.peak
+                            payload["task_attempts"] = list(scheduler.attempts.values())
                             await scheduler.close()
                     else:
                         result = await AgentRuntime(model, registry, scoped).run(
@@ -161,11 +210,12 @@ class DiagnosisService:
                         )
                     if result.answer:
                         try:
-                            report = (
-                                report_schema(environment)
-                                .model_validate_json(result.answer)
-                                .model_dump()
+                            validated_report = report_schema(environment).model_validate_json(
+                                report_json_text(result.answer)
                             )
+                            report = validated_report.model_dump()
+                            payload["report_original"] = validated_report._original_report
+                            payload["report_normalization_version"] = NORMALIZATION_VERSION
                         except ValueError:
                             error = "invalid_report_json"
                 state = "completed" if report and result.state.value == "completed" else "failed"
@@ -181,6 +231,10 @@ class DiagnosisService:
             state, error = "failed", "diagnosis_failed"
         finally:
             if master is not None:
+                payload["report_original"] = original_report(
+                    self.events.session_events(sid), master.report
+                )
+                payload["report_normalization_version"] = NORMALIZATION_VERSION
                 # 超时/取消也保留已经发生的反馈和任务，不能只持久化成功路径。
                 payload["feedback"] = master.feedback.history
                 payload["task_attempts"] = list(master.scheduler.attempts.values())
@@ -204,5 +258,6 @@ class DiagnosisService:
                     else 0,
                 },
             )
+            payload["baseline_trace"] = trace.finish(state, error, payload["metrics"])
             self.sessions.put(sid, state, payload)
         return self.sessions.get(sid)

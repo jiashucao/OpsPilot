@@ -38,7 +38,11 @@ async def test_repair_keeps_run_and_does_not_reexecute_tools_even_if_model_reque
         ),
         AgentTask(description="Check CPU"),
     )
-    assert result.state == "completed" and json.loads(result.answer) == receipt()
+    assert result.state == "completed" and json.loads(result.answer) == {
+        **receipt(),
+        "critical_findings": [],
+        "decision_gaps": [],
+    }
     assert registry.executed_calls == 1 and client.chat.await_count == 4
     assert len([e for e in result.events if e.kind == "run_started"]) == 1
     assert len([e for e in result.events if e.kind == "tool_requested"]) == 1
@@ -105,4 +109,9 @@ async def test_schema_repair_only_changes_invalid_fields_not_valid_evidence():
     )
     assert result.state == "completed"
     actual = json.loads(result.answer)
-    assert actual == {**original, "task_completion": "partial"}
+    assert actual == {
+        **original,
+        "task_completion": "partial",
+        "critical_findings": [],
+        "decision_gaps": [],
+    }

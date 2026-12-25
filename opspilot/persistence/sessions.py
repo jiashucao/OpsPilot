@@ -68,4 +68,4 @@ class SessionEvents:
     def append(self, event):
         from dataclasses import replace
 
-        self.store.append(replace(event, data={**event.data, "session_id": self.session_id}))
+        return self.store.append(replace(event, data={**event.data, "session_id": self.session_id}))

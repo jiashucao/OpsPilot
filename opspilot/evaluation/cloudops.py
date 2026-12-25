@@ -5,7 +5,13 @@ from dataclasses import asdict
 from pathlib import Path
 
 from opspilot.environments.cloudops import official_module
-from opspilot.environments.taxonomy import normalize_fault_type
+from opspilot.environments.taxonomy import (
+    NORMALIZATION_VERSION,
+    normalize_component,
+    normalize_fault_type,
+    public_components,
+)
+from opspilot.harness.reports import original_report
 
 
 class CloudOpsEvaluator:
@@ -28,33 +34,78 @@ class CloudOpsEvaluator:
         return dict(meta["result"])
 
     def evaluate(self, case_id, report, events):
-        report = report or {}
+        report = report if isinstance(report, dict) else {}
         expected = self.reference(case_id)
-        component = report.get("component") == expected["fault_object"]
-        fault_type = report.get("fault_type") == expected["root_cause"]
+        candidates = public_components(self.root, official_module, case_id.split("/")[0])
+        prediction = {"component": report.get("component"), "fault_type": report.get("fault_type")}
+        reference = {"component": expected["fault_object"], "fault_type": expected["root_cause"]}
+
+        def canonical(values):
+            return {
+                "component": normalize_component(values["component"], candidates),
+                "fault_type": normalize_fault_type(values["fault_type"])
+                if isinstance(values["fault_type"], str)
+                else values["fault_type"],
+            }
+
+        normalized_prediction, normalized_reference = canonical(prediction), canonical(reference)
+        # 原始拼写来自被接受的提交；未匹配当前报告时不使用其他任务的输出。
+        original = original_report(events, report)
+        original_source = "report"
+        if isinstance(original, dict) and {"component", "fault_type"} <= original.keys():
+            candidate = {key: original[key] for key in prediction}
+            if canonical(candidate) == normalized_prediction and original.get(
+                "summary"
+            ) == report.get("summary"):
+                prediction = candidate
+                original_source = "accepted_report_events" if original != report else "report"
+
+        def match(left, right):
+            component = (
+                isinstance(left["component"], str)
+                and bool(left["component"])
+                and left["component"] == right["component"]
+            )
+            fault_type = (
+                isinstance(left["fault_type"], str)
+                and bool(left["fault_type"])
+                and left["fault_type"] == right["fault_type"]
+            )
+            return {
+                "component_accuracy": int(component),
+                "fault_type_accuracy": int(fault_type),
+                "joint_accuracy": int(component and fault_type),
+            }
+
+        strict = match(prediction, reference)
+        normalized = match(normalized_prediction, normalized_reference)
         result = {
             "status": "completed",
-            "method": "exact_match",
-            "reference": {
-                "component": expected["fault_object"],
-                "fault_type": expected["root_cause"],
-            },
-            "prediction": {
-                "component": report.get("component"),
-                "fault_type": report.get("fault_type"),
-            },
-            "component_accuracy": int(component),
-            "fault_type_accuracy": int(fault_type),
-            "joint_accuracy": int(component and fault_type),
-            "normalized": {
-                "fault_type_accuracy": int(
-                    normalize_fault_type(report.get("fault_type", ""))
-                    == normalize_fault_type(expected["root_cause"])
-                ),
-                "joint_accuracy": int(
-                    component
-                    and normalize_fault_type(report.get("fault_type", ""))
-                    == normalize_fault_type(expected["root_cause"])
+            "method": "canonical_exact_match",
+            "scoring_version": NORMALIZATION_VERSION,
+            "reference": reference,
+            "prediction": prediction,
+            **normalized,
+            "strict": strict,
+            "normalized": normalized,
+            "normalization": {
+                "prediction": normalized_prediction,
+                "reference": normalized_reference,
+                "changes": [
+                    {
+                        "field": key,
+                        "original": prediction[key],
+                        "canonical": normalized_prediction[key],
+                    }
+                    for key in prediction
+                    if prediction[key] != normalized_prediction[key]
+                ],
+                "component_catalog_source": "global_public_contract"
+                if candidates
+                else "unavailable_no_scope_inference",
+                "original_prediction_source": original_source,
+                "format_only_match": bool(
+                    normalized["joint_accuracy"] and not strict["joint_accuracy"]
                 ),
             },
         }

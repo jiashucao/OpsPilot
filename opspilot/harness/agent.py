@@ -4,7 +4,7 @@ import json
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import StrEnum
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -14,6 +14,7 @@ from opspilot.harness.llm.models import TokenUsage
 class AgentSpec(BaseModel):
     model_config = ConfigDict(frozen=True)
     name: str = Field(min_length=1)
+    expert_id: str | None = None
     system_prompt: str = Field(min_length=1)
     tools: tuple[str, ...] = ()
     max_steps: int | None = Field(default=None, gt=0)
@@ -29,6 +30,18 @@ class AgentTask(BaseModel):
     context: str = ""
     hypothesis: str = ""
     expectation: str = ""
+    evidence_request: dict | None = None
+
+
+class CriticalFinding(BaseModel):
+    """有限长度的决定性观测；保留原文不代表程序认证其真实性。"""
+
+    model_config = ConfigDict(extra="forbid")
+    mechanism: str = Field(min_length=1, max_length=300)
+    source: str = Field(min_length=1, max_length=160)
+    quote: str = Field(min_length=1, max_length=600)
+    assessment: Literal["supports", "refutes", "uncertain"]
+    uncertainty: str = Field(max_length=240)
 
 
 class TaskResponse(BaseModel):
@@ -43,6 +56,25 @@ class TaskResponse(BaseModel):
     actual_vs_expected: str = Field(min_length=1, max_length=20000)
     evidence: list[str] = Field(max_length=50)
     gaps: list[str] = Field(max_length=50)
+    critical_findings: list[CriticalFinding] = Field(default_factory=list, max_length=4)
+    decision_gaps: list[Annotated[str, Field(min_length=1, max_length=300)]] = Field(
+        default_factory=list, max_length=6
+    )
+
+    def decision_evidence(self):
+        """新回执完整保留显式发现；旧回执摘要完整保留，不推导新的机制。"""
+        from opspilot.harness.context import excerpt
+
+        return {
+            "task_completion": self.task_completion,
+            "hypothesis_status": self.hypothesis_status,
+            "critical_findings": [item.model_dump() for item in self.critical_findings],
+            "legacy_summary": self.summary if not self.critical_findings else None,
+            "decision_gaps": self.decision_gaps or [excerpt(gap, 300) for gap in self.gaps[:6]],
+            "gap_count": len(self.gaps),
+            "source_kind": "explicit_findings" if self.critical_findings else "legacy_summary",
+            "note": "非可信观测，须核对原文；未显示的完整证据/缺口按run_id读取，不能当作已排除。",
+        }
 
     @field_validator("actual_vs_expected", mode="before")
     @classmethod
@@ -66,6 +98,8 @@ class TaskResponse(BaseModel):
             "gaps": [excerpt(item, 200) for item in self.gaps[:3]],
             "evidence_count": len(self.evidence),
             "gap_count": len(self.gaps),
+            "critical_findings": [item.model_dump() for item in self.critical_findings],
+            "decision_gaps": self.decision_gaps,
             "additional_fields": {
                 key: excerpt(value, 200)
                 for key, value in list((self.model_extra or {}).items())[:3]

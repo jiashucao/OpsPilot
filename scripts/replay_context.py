@@ -14,9 +14,29 @@ from opspilot.persistence.events import SQLiteEventStore
 
 def measure(db, session_id):
     master = Master(MockModel(), MockEnvironment(), None)
+    events = SQLiteEventStore(db).session_events(session_id)
+    has_expert_pool = any(
+        event["kind"] == "run_started" and event["data"].get("expert_id") for event in events
+    )
+    recorded_specs = {
+        event["agent_name"]: event["data"]["agent_spec"]
+        for event in events
+        if event["kind"] == "run_started" and "agent_spec" in event["data"]
+    }
+
+    def replay_state():
+        state = master.working_state()
+        if not has_expert_pool:
+            # 旧角色没有专家类型，不能把当前五类池补进历史上下文投影。
+            state.pop("expert_pool", None)
+            state.pop("expert_pool_version", None)
+            for worker in state["agents"]:
+                worker.pop("expert_id", None)
+        return state
+
     calls = {}
     measures = []
-    for event in SQLiteEventStore(db).session_events(session_id):
+    for event in events:
         data, name = event["data"], event["agent_name"]
         if name == "master" and event["kind"] == "llm_requested":
             old = data["messages"]
@@ -38,11 +58,11 @@ def measure(db, session_id):
                         for key, value in result["data"].items()
                     }
                 elif tool == "list_agents":
-                    result["data"] = master.working_state()
+                    result["data"] = replay_state()
                 elif tool == "submit_feedback":
                     result["data"] = {"recorded": True}
                 message["content"] = json.dumps(result, ensure_ascii=False)
-            new = compact(projected, 24000, state=master.working_state(), recent_blocks=1)
+            new = compact(projected, 24000, state=replay_state(), recent_blocks=1)
             measures.append(
                 {
                     "step": event["step"],
@@ -59,8 +79,13 @@ def measure(db, session_id):
             args = json.loads(request["arguments"])
             tool = request["name"]
             if name == "master" and tool == "spawn_agent":
+                recorded = recorded_specs.get(args["name"], {})
                 master.scheduler.workers[args["name"]] = SimpleNamespace(
-                    spec=SimpleNamespace(tools=args["tools"], output_format="text"),
+                    spec=SimpleNamespace(
+                        tools=recorded.get("tools", args.get("tools", ())),
+                        expert_id=recorded.get("expert_id"),
+                        output_format=recorded.get("output_format", "text"),
+                    ),
                     hypothesis=args.get("hypothesis", ""),
                     expectation=args.get("expectation", ""),
                     result=None,

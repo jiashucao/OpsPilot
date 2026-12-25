@@ -1,6 +1,7 @@
 """LangChain ChatOpenAI 适配；对外保留本地事件和用量协议。"""
 
 from typing import Self
+from urllib.parse import urlsplit
 
 from langchain_core.messages import AIMessage, convert_to_messages, convert_to_openai_messages
 from langchain_openai import ChatOpenAI
@@ -18,6 +19,14 @@ class LLMResponseError(ValueError):
 class LLMClient:
     def __init__(self, settings: Settings, *, http_client=None):
         self.model = settings.llm_model
+        self.provenance = {
+            "model": self.model,
+            "endpoint_host": urlsplit(settings.llm_base_url or "https://api.openai.com").hostname,
+            "request_timeout": settings.llm_timeout,
+            "sdk_retries": settings.llm_max_retries,
+            "max_output_tokens": settings.llm_max_output_tokens,
+            "provider_revision": None,
+        }
         self.chat_model = ChatOpenAI(
             model=self.model,
             api_key=settings.llm_api_key,

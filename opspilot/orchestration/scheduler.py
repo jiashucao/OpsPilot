@@ -6,6 +6,7 @@ from copy import deepcopy
 from dataclasses import dataclass
 from uuid import uuid4
 
+from opspilot.feedback.review import collect_calls, execution_audit
 from opspilot.harness.agent import AgentSpec, AgentTask, TaskResponse
 from opspilot.harness.context import excerpt
 from opspilot.harness.runtime import AgentRuntime
@@ -46,7 +47,13 @@ class Scheduler:
         if spec.name in self.workers or self.created >= self.max_agents:
             raise ToolRejected("agent_creation_limit_or_duplicate", max_agents=self.max_agents)
         self.registry.schemas(spec.tools)
-        self._admit(spec.tools, new=True, evidence_gap=evidence_gap, reuse_reason=reuse_reason)
+        self._admit(
+            spec.tools,
+            new=True,
+            evidence_gap=evidence_gap,
+            reuse_reason=reuse_reason,
+            expert_id=spec.expert_id,
+        )
         worker = Worker(spec, task, hypothesis, expectation)
         self.workers[spec.name] = worker
         self.created += 1
@@ -74,7 +81,7 @@ class Scheduler:
             return "replanning_limit"
         return None
 
-    def _admit(self, tools, *, new, evidence_gap="", reuse_reason=""):
+    def _admit(self, tools, *, new, evidence_gap="", reuse_reason="", expert_id=None):
         if not self.policy or not self.policy.enabled:
             return
         reason = self.convergence_reason()
@@ -93,7 +100,9 @@ class Scheduler:
             reusable = [
                 key
                 for key, w in self.workers.items()
-                if w.future.done() and set(tools).issubset(w.spec.tools)
+                if w.future.done()
+                and set(tools).issubset(w.spec.tools)
+                and w.spec.expert_id == expert_id
             ]
             if new and self.policy.prefer_reuse and reusable:
                 raise ToolRejected(
@@ -112,19 +121,22 @@ class Scheduler:
         self.attempts[attempt_id] = {
             "attempt_id": attempt_id,
             "agent_id": worker.spec.name,
+            "expert_id": worker.spec.expert_id,
             "task": worker.task.model_dump(),
             "hypothesis": worker.hypothesis,
             "expectation": worker.expectation,
         }
 
         async def execute():
+            runtime = None
             try:
                 async with self.semaphore:
                     self.active += 1
                     self.peak = max(self.peak, self.active)
                     try:
                         async with asyncio.timeout(self.timeout):
-                            result = await AgentRuntime(self.model, self.registry, self.store).run(
+                            runtime = AgentRuntime(self.model, self.registry, self.store)
+                            result = await runtime.run(
                                 worker.spec,
                                 worker.task.model_copy(
                                     update={
@@ -209,6 +221,17 @@ class Scheduler:
                 worker.result = {"state": "failed", "error": "worker_failed"}
             finally:
                 if worker.result is not None:
+                    if runtime is not None and runtime.events:
+                        run_id = runtime.events[0].run_id
+                        worker.result.setdefault("run_id", run_id)
+                        calls = collect_calls(run_id, runtime.events, self.registry)
+                        worker.result["evidence_audit"] = execution_audit(
+                            worker.task.evidence_request, calls
+                        )
+                        observation = self.observations.setdefault(
+                            run_id, {"result": worker.result, "evidence": []}
+                        )
+                        observation["tool_calls"] = calls
                     worker.result["attempt_id"] = attempt_id
                     self.attempts[attempt_id]["observation"] = deepcopy(worker.result)
 
@@ -218,7 +241,9 @@ class Scheduler:
         worker = self.workers[agent_id]
         if not worker.future.done():
             raise ToolRejected("agent_busy", next_action="wait_agents")
-        self._admit(worker.spec.tools, new=False, evidence_gap=evidence_gap)
+        self._admit(
+            worker.spec.tools, new=False, evidence_gap=evidence_gap, expert_id=worker.spec.expert_id
+        )
         worker.task, worker.hypothesis, worker.expectation = task, hypothesis, expectation
         worker.result = None
         self._start(worker)

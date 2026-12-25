@@ -19,6 +19,7 @@
 ## 核心设计约束
 - 设计以 `docs/DESIGN.md` 为准；2026-12-21 用户明确以本次授权替代旧禁用约束，采用 LangChain + LangGraph 作为核心运行时。
 - Master/Sub Agent 复用通用 LangGraph Runtime，配置与任务分离。不写固定专业 Agent 类。
+- 2026-12-24 用户确认固定五类专家模板：工作负载与配置、应用日志、服务链路与网络、节点与基础设施、源码分析。Master 保留动态调度与自反馈，只选择 expert_id，不自由生成专业提示词/工具白名单；模板统一在 orchestration/experts.py。此次只授权 Mock/离线验证，不启动真实实验或RL。
 - Star 拓扑，Master 决策，asyncio Scheduler 确定性执行；子 Agent 不直接通信。
 - 自反馈可独立开关，只使用环境观测；标准答案仅评测模块可访问。
 - Skill 分 Diagnostic/Collaboration，静态 SKILL.md 渐进加载。2026-12-21 已按用户确认移除进化、版本验证/激活/回滚，历史记录保留。
@@ -47,3 +48,8 @@
 - 收到暂停时第37次已完成，第38次在执行；38已取消并从SQLite恢复，均单独列EXTRA_RUNS.json，不混入36次效果报告，也不删掉花费。全部38条（包括超时/失败/取消）下次跳过，权威索引 SKIP_MANIFEST.json；原计划还剩10个未执行步骤。
 - STOP 文件阻止新调用；USER_PAUSE.json标记未授权重启。源码/模型/Skill改变时不能拼接旧配对。恢复只执行明确未运行的条目，不重跑既有失败来替换分数。
 - 新配额专项脚本仅完成Mock测试，prepare因缺两个从未执行的配额验证案例而拒绝，无真实API调用、无新候选，不得自动启动或挪用最终测试集。
+
+
+## 2026-12-24 CLI 默认参数
+- 用户要求日常案例诊断只填写案例ID和故障描述。`opspilot run --case-id ... --query ...` 自动使用真实模型，默认项目同级 Cloud-OpsBench、feedback 模式、600秒总超时及 results/opspilot.sqlite3。帮助与文档明确说明费用；旧 --real 和其他高级参数仍可覆盖。
+- 无案例的 `opspilot run` 仍默认 Mock。此简化不授权 Agent 自行运行真实诊断或恢复历史实验；实现验收只使用 Mock。

@@ -1,20 +1,78 @@
-"""CLI 不依赖 FastAPI；默认 Mock，不自动使用 .env 发起真实请求。"""
+"""CLI：空参数run使用Mock；指定数据集案例时自动使用真实模型。"""
 
 import argparse
 import asyncio
+import io
 import json
+import sqlite3
+import sys
+from contextlib import redirect_stdout
 from pathlib import Path
+from uuid import uuid4
 
+from opspilot.cli_display import CliProgress, run_summary
 from opspilot.environments.cloudops import CloudOpsEnvironment
 from opspilot.environments.mock import MockEnvironment
+from opspilot.evaluation.session import evaluate_run
+from opspilot.harness.agent import AgentEvent
 from opspilot.harness.llm.client import LLMClient
 from opspilot.harness.mock_model import MockModel
 from opspilot.orchestration.policy import DelegationPolicy
 from opspilot.orchestration.service import DiagnosisService, Mode, RunConfig
+from opspilot.persistence.events import SQLiteEventStore
+from opspilot.persistence.sessions import Sessions
+
+DEFAULT_BENCHMARK_ROOT = Path(__file__).resolve().parents[2] / "Cloud-OpsBench"
 
 
 def output(value):
     print(json.dumps(value, ensure_ascii=False, indent=2, default=str))
+
+
+def run_command(args):
+    """仅在CLI进程边界统一接管stdout；不在并发工具线程中切换全局输出。"""
+    sid, captured = uuid4().hex, io.StringIO()
+    progress = None if args.json else CliProgress(sys.stdout)
+    if progress:
+        progress.start(args, sid)
+
+    async def invoke():
+        heartbeat = asyncio.create_task(progress.heartbeat()) if progress else None
+        try:
+            return await async_main(
+                args, session_id=sid, event_listener=progress.on_event if progress else None
+            )
+        finally:
+            if heartbeat:
+                heartbeat.cancel()
+                await asyncio.gather(heartbeat, return_exceptions=True)
+
+    try:
+        with redirect_stdout(captured):
+            return asyncio.run(invoke())
+    except KeyboardInterrupt:
+        if progress:
+            progress.interrupted()
+        raise
+    finally:
+        text = captured.getvalue()
+        if text and Path(args.db).is_file():
+            try:
+                row = Sessions(args.db).get(sid)
+                actor = "master" if row["config"]["mode"] in {"dynamic", "feedback"} else "single"
+                SQLiteEventStore(args.db).append(
+                    AgentEvent(
+                        sid,
+                        actor,
+                        "cli_console",
+                        0,
+                        {"session_id": sid, "stream": "stdout", "text": text},
+                    )
+                )
+            except KeyError:
+                pass  # 输入被拒绝、尚未创建会话时，没有可关联的诊断日志。
+            except (sqlite3.Error, OSError):
+                print("工具查询输出未能归档，请检查数据库。", file=sys.stderr)
 
 
 def parser():
@@ -22,12 +80,21 @@ def parser():
     root.add_argument("--db", default="results/opspilot.sqlite3")
     commands = root.add_subparsers(dest="command", required=True)
     run = commands.add_parser("run")
+    run.add_argument(
+        "--json",
+        action="store_true",
+        help="输出完整会话JSON并关闭实时进度，默认显示阶段进度及结果摘要",
+    )
     run.add_argument("--mode", choices=list(Mode), default="feedback")
-    run.add_argument("--query", default=MockEnvironment.query)
-    run.add_argument("--real", action="store_true", help="显式启用真实 API，会产生费用")
-    run.add_argument("--benchmark-root")
+    run.add_argument("--query", help="故障描述；数据集案例需填写，Mock演示可省略")
+    run.add_argument(
+        "--real", action="store_true", help="启用真实API（产生费用）；数据集案例自动启用"
+    )
+    run.add_argument("--benchmark-root", help=f"数据集目录，默认 {DEFAULT_BENCHMARK_ROOT}")
     run.add_argument("--mcp-url", help="连接可信诊断 MCP HTTP 服务，例如 http://127.0.0.1:8001/mcp")
-    run.add_argument("--case-id", default="mock")
+    run.add_argument(
+        "--case-id", default="mock", help="数据集案例ID；指定后自动使用真实API（产生费用）"
+    )
     run.add_argument(
         "--split", choices=["demo", "accumulation", "validation", "test"], default="demo"
     )
@@ -52,8 +119,29 @@ def parser():
     return root
 
 
-async def async_main(args):
-    service = DiagnosisService(args.db)
+def configure_run(args):
+    """案例和描述决定诊断输入，常用运行配置使用已有默认值。"""
+    if args.mcp_url:
+        if args.case_id != "mock" or args.benchmark_root:
+            raise ValueError("MCP and benchmark inputs cannot be combined")
+        if not args.real:
+            raise ValueError("MCP diagnostics require --real")
+    elif args.case_id != "mock":
+        if not args.query or not args.query.strip():
+            raise ValueError("Dataset diagnostics require --query")
+        args.benchmark_root = args.benchmark_root or str(DEFAULT_BENCHMARK_ROOT)
+        # 指定数据集案例即选择真实诊断，不再重复要求--real。
+        args.real = True
+    elif args.benchmark_root:
+        raise ValueError("Benchmark diagnostics require --case-id")
+    args.query = args.query or MockEnvironment.query
+    return args
+
+
+async def async_main(args, *, session_id=None, event_listener=None):
+    if args.command == "run":
+        args = configure_run(args)
+    service = DiagnosisService(args.db, event_listener=event_listener)
     if args.command == "sessions":
         return service.sessions.list()
     if args.command == "events":
@@ -68,11 +156,11 @@ async def async_main(args):
         from opspilot.config import Settings
 
         async with LLMClient(Settings()) as model:
-            return await execute(args, service, model)
-    return await execute(args, service, MockModel())
+            return await execute(args, service, model, session_id=session_id)
+    return await execute(args, service, MockModel(), session_id=session_id)
 
 
-async def execute(args, service, model):
+async def execute(args, service, model, *, session_id=None):
     if args.command == "benchmark":
         from opspilot.evaluation.runner import benchmark
 
@@ -108,23 +196,25 @@ async def execute(args, service, model):
                 def registry(self):
                     return registry
 
-            return await service.run(
+            run = await service.run(
                 model,
                 Environment(),
                 config,
+                session_id=session_id,
             )
+            return await evaluate_run(service, run)
     if args.benchmark_root:
-        if not args.real:
-            raise ValueError("CloudOps runs require --real; Mock cannot diagnose arbitrary cases")
         environment = CloudOpsEnvironment(args.benchmark_root, args.case_id, args.query)
     else:
         environment = MockEnvironment()
         environment.query = args.query
-    return await service.run(
+    run = await service.run(
         model,
         environment,
         config,
+        session_id=session_id,
     )
+    return await evaluate_run(service, run, args.benchmark_root)
 
 
 def main():
@@ -141,8 +231,11 @@ def main():
                 port=args.port,
             )
         else:
-            result = asyncio.run(async_main(args))
-            output(result)
+            result = run_command(args) if args.command == "run" else asyncio.run(async_main(args))
+            if args.command == "run" and not args.json:
+                print(run_summary(result))
+            else:
+                output(result)
             if isinstance(result, dict) and result.get("status") == "failed":
                 raise SystemExit(1)
     except (ValueError, KeyError, OSError):

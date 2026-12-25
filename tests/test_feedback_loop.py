@@ -117,18 +117,25 @@ async def test_dispatch_rejection_does_not_mark_feedback_as_executed():
 async def test_timeout_preserves_feedback_and_attempts_already_executed(tmp_path):
     import asyncio
 
+    supplement_started = asyncio.Event()
+
     class SlowSupplement(ReplanningModel):
         async def chat(self, messages, tools=None):
             names = {t["function"]["name"] for t in tools or []}
-            if "query_metrics" in names and "连接池耗尽" in messages[-1]["content"]:
-                await asyncio.sleep(1)
+            if "query_logs" in names and "连接池耗尽" in messages[-1]["content"]:
+                supplement_started.set()
+                await asyncio.Event().wait()
             return await super().chat(messages, tools)
 
     row = await DiagnosisService(tmp_path / "timeout.sqlite3").run(
-        SlowSupplement(), MockEnvironment(), RunConfig(mode="feedback", timeout=0.05)
+        # 留出初始化/落盘时间，明确验证补查进行中超时，而不是随机在派发前超时。
+        SlowSupplement(),
+        MockEnvironment(),
+        RunConfig(mode="feedback", timeout=0.5),
     )
+    assert supplement_started.is_set()
     assert row["status"] == "failed" and row["error"] == "diagnosis_timeout"
-    assert row["metrics"]["agents_created"] == 1
+    assert row["metrics"]["agents_created"] == 2
     assert row["feedback"][0]["status"] == "CONTRADICTED"
     assert row["feedback"][0]["action_state"] == "awaiting_review"
     assert len(row["task_attempts"]) == 2
@@ -187,8 +194,8 @@ async def test_phase_gate_requires_review_then_action_then_report(tmp_path):
         if e["agent_name"] == "master" and e["kind"] == "llm_requested"
     ]
     tool_sets = [set(r["available_tools"]) for r in requests]
-    assert {"submit_feedback"} in tool_sets
-    assert {"spawn_agent", "assign_task", "close_feedback"} in tool_sets
+    assert {"submit_feedback", "read_observation"} in tool_sets
+    assert {"spawn_agent", "assign_task", "close_feedback", "inspect_diagnostic_tools"} in tool_sets
     assert tool_sets[-1] == {"finish_diagnosis"}
     for request in requests:
         state = next(

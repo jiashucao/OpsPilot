@@ -8,7 +8,7 @@ import pytest
 
 from opspilot.environments.mock import MockEnvironment
 from opspilot.feedback.controller import FeedbackController, FeedbackStatus
-from opspilot.harness.mock_model import MockModel, response
+from opspilot.harness.mock_model import MockModel, mock_evidence_review, response
 from opspilot.orchestration.service import DiagnosisService, RunConfig
 
 
@@ -72,9 +72,8 @@ class ReplanningModel:
                 "spawn_agent",
                 {
                     "name": "investigator",
-                    "system_prompt": "获取观测并返回",
+                    "expert_id": "workload_config",
                     "task": "核查 CPU 指标",
-                    "tools": ["query_metrics", "query_logs"],
                     "skills": ["diagnostic-evidence"],
                     "hypothesis": "CPU 饱和",
                     "expectation": "CPU 超过 90%",
@@ -89,24 +88,44 @@ class ReplanningModel:
                     "agent_id": "investigator",
                     "status": "CONTRADICTED",
                     "reflection": "实际 CPU=12%，反驳 CPU 超过 90% 的预期；连接利用率为 100%",
-                    "replanning": "保留同一 Agent，转查数据库连接超时日志",
+                    "replanning": "转给日志专家核查数据库连接超时日志",
                 },
             ),
             (
-                "assign_task",
+                "spawn_agent",
                 {
-                    "agent_id": "investigator",
+                    "name": "log-investigator",
+                    "expert_id": "application_logs",
+                    "skills": ["diagnostic-evidence"],
+                    "reuse_reason": "资源专家不持有日志权限，需日志专家核对错误链",
                     "task": "核查连接超时日志",
                     "evidence_gap": "缺少连接超时日志，需独立于指标的文本观测",
                     "hypothesis": "连接池耗尽",
                     "expectation": "出现 connection pool exhausted",
+                    "evidence_request": {
+                        "missing_evidence": "缺少连接超时日志，需独立于指标的文本观测",
+                        "candidates": ["CPU饱和", "连接池耗尽"],
+                        "expert_id": "application_logs",
+                        "checks": [
+                            {
+                                "tool": "query_logs",
+                                "arguments": {"service": "checkout"},
+                                "target": "checkout故障窗口错误日志",
+                                "outcomes": {
+                                    "CPU饱和": "只有延迟但无连接池耗尽日志，不足以确认CPU饱和",
+                                    "连接池耗尽": "出现connection pool exhausted",
+                                },
+                            }
+                        ],
+                        "if_unavailable": "日志缺失时保留未决，不把缺失作为排除证据",
+                    },
                 },
             ),
-            ("wait_agents", {"agent_ids": ["investigator"]}),
+            ("wait_agents", {"agent_ids": ["log-investigator"]}),
             (
                 "submit_feedback",
                 {
-                    "agent_id": "investigator",
+                    "agent_id": "log-investigator",
                     "status": "SUPPORTED",
                     "reflection": "日志出现 connection pool exhausted，与连接满载相互验证",
                     "replanning": "证据已交叉验证，生成报告",
@@ -129,12 +148,14 @@ class ReplanningModel:
             self._master_step += 1
             if index < len(self.actions):
                 name, args = self.actions[index]
+                if name == "submit_feedback":
+                    args = {**args, "review": mock_evidence_review(messages, args)}
                 return response(name=name, arguments=args)
             return response("已反驳 CPU 假设并通过补充观测验证连接池问题")
         if not observations:
-            task = messages[-1]["content"]
+            names = {tool["function"]["name"] for tool in tools or []}
             return response(
-                name="query_metrics" if "CPU" in task else "query_logs",
+                name="query_metrics" if "query_metrics" in names else "query_logs",
                 arguments={"service": "checkout"},
             )
         # 子 Agent 回复直接包含实际工具结果，不凭空制造观测。
@@ -157,7 +178,7 @@ async def test_contradiction_reflection_reassignment_and_persisted_feedback(tmp_
     service = DiagnosisService(db)
     row = await service.run(ReplanningModel(), MockEnvironment(), RunConfig(mode="feedback"))
     assert row["status"] == "completed"
-    assert row["metrics"]["agents_created"] == 1  # 重用，而不是悄悄新建。
+    assert row["metrics"]["agents_created"] == 2  # 跨专业补查不扩大原专家权限。
     history = row["feedback"]
     assert [item["status"] for item in history] == ["CONTRADICTED", "SUPPORTED"]
     assert history[0]["hypothesis"] == "CPU 饱和"
@@ -169,7 +190,7 @@ async def test_contradiction_reflection_reassignment_and_persisted_feedback(tmp_
     assert "connection pool exhausted" in second["data"]["entries"]
     events = service.events.session_events(row["id"])
     calls = [e["data"]["name"] for e in events if e["kind"] == "tool_requested"]
-    assert calls.count("spawn_agent") == calls.count("assign_task") == 1
+    assert calls.count("spawn_agent") == 2 and calls.count("assign_task") == 0
     finishes = [
         e["data"]["result"]
         for e in events
@@ -207,6 +228,13 @@ async def test_feedback_ack_avoids_duplicating_observation():
                 "status": "CONTRADICTED",
                 "reflection": "CPU 只有 12%",
                 "replanning": "转查连接池",
+                "review": {
+                    "citations": [],
+                    "checks": [],
+                    "candidate_comparison": "尚无可验证的工具引用，继续补证",
+                    "gap_status": "needs_followup",
+                    "remaining_uncertainties": ["原文缺失"],
+                },
             }
         ),
         master.registry.names(),

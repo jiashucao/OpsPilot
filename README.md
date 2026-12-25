@@ -24,12 +24,21 @@ opspilot serve
 
 ```bash
 opspilot run --mode feedback
+opspilot run --mode feedback --json  # 可选：输出完整会话JSON
 opspilot sessions
 opspilot events SESSION_ID
 opspilot skills
 ```
 
-模式：`single`、`fixed`、`dynamic`、`feedback`。共用 Runtime、工具环境和默认全局预算。Mock 演示会动态创建指标/日志角色，收集两类证据并提交显式反馈，最终生成连接池耗尽的合成报告。
+指定数据集案例时，日常只需要案例 ID 和故障描述：
+
+```bash
+opspilot run --case-id boutique/admission/1 --query 'Partial Service Unreachability.'
+```
+
+指定案例即使用真实模型（产生 API 费用）。默认使用项目同级的 `Cloud-OpsBench`、`feedback` 模式、600 秒总超时，记录写入 `results/opspilot.sqlite3`；高级参数仍可覆盖。不传案例的 `opspilot run` 保持 Mock 演示。
+
+模式：`single`、`fixed`、`dynamic`、`feedback`。共用 Runtime、工具环境和默认全局预算。多 Agent 使用固定五类专家模板，Master 动态选择任务、顺序、并发和复用，不自定义专业提示词或工具权限。Mock 环境只提供指标和日志工具，因此演示仅调度工作负载与配置、应用日志两类专家；这不代表完整五类专家的诊断效果。
 SQLite 默认路径 `results/opspilot.sqlite3`，可以用全局参数 `opspilot --db results/experiment.sqlite3 ...` 隔离实验。不能同时启动两个服务进程共享同一数据库，会话恢复逻辑按单进程设计。
 
 ## 真实模型（手动启用）
@@ -41,16 +50,14 @@ opspilot run --real --mode feedback
 opspilot serve --allow-real --benchmark-root /Users/jiashucao/code/Cloud-OpsBench
 ```
 
-这两种启用方式会允许产生真实费用；自动化测试不使用真实凭据。SDK 客户端在任务结束关闭。
+指定数据集案例的 CLI 命令同样会启用真实模型，无需重复添加 `--real`；以上方式会允许产生真实费用。自动化测试不使用真实凭据。SDK 客户端在任务结束关闭。
 
 ## Cloud-OpsBench 与批量实验
 
-参考仓库需本地解压/准备，不能只安装本项目就获得数据。先阅读 [接口核对](docs/REFERENCE_REVIEW.md)。环境适配只读取官方诊断工具的快照，不向 Agent 提供 metadata.result、过程标注或专家轨迹。
+参考仓库需本地解压/准备，不能只安装本项目就获得数据。默认查找本项目同级的 `Cloud-OpsBench`；其他位置用 `--benchmark-root` 覆盖。先阅读 [接口核对](docs/REFERENCE_REVIEW.md)。环境适配只读取官方诊断工具的快照，不向 Agent 提供 metadata.result、过程标注或专家轨迹。
 
 ```bash
-opspilot run --real --mode feedback \
-  --benchmark-root /Users/jiashucao/code/Cloud-OpsBench \
-  --case-id boutique/admission/1 --query 'Partial Service Unreachability.'
+opspilot run --case-id boutique/admission/1 --query 'Partial Service Unreachability.'
 
 opspilot benchmark --real \
   --benchmark-root /Users/jiashucao/code/Cloud-OpsBench \
@@ -59,6 +66,14 @@ opspilot benchmark --real \
 
 `configs/splits.example.json` 仅三个样本用于说明格式，不是论文正式划分。实验前应固定更大的积累/验证/测试清单及模型设置。批量输出逐例结果、组件/类型/联合 exact-match 准确率、官方里程碑覆盖率、资源指标汇总；结果也保存在 SQLite 会话中。模型字段 component 应输出与 fault_object 一致的资源标识，fault_type 对应 root_cause。
 不同集合严格互斥，清单注册后同一实验数据库禁止将已有 case_id 改到其他集合；最终测试集不得用于专家归纳或调参。
+
+报告同时保留原始输出与规范化结果。组件和类型从公开全局目录选择；唯一裸名称、大小写、空白及约定分隔符等格式差异不会直接当作诊断错误。新评测主分数采用规范化后精确匹配，另存原始严格分数和转换记录（diagnosis-format-v1）。不模糊合并不同资源/故障机制，不根据标准答案猜组件。历史实验分数不覆盖，新旧评分口径需分别报告。
+
+CLI单例 `opspilot run` 在Cloud-OpsBench诊断结束、终态落盘后自动执行本地评分。终端默认实时显示带耗时的阶段进度：Master规划、专家取证、回执收集、自反馈、补查与报告生成、本地评分；专家取证仅显示职责、短任务和节流后的工具计数，等待超过20秒会提示仍在进行。结束后分块显示诊断结论/简短说明、评分/标准答案、资源消耗和会话ID；长说明仅裁剪展示，完整报告、自反馈、子任务和基线轨迹继续入库。工具查询的stdout打印也归档到数据库的cli_console事件，不再刷屏。需要完整会话JSON时加 `--json`（关闭实时进度），其中 `evaluation` 包含组件/类型/联合正确性、严格分、规范化审计及可用过程分数，同时保存到会话和追加评分表。sessions/events/skills等其他命令保持JSON输出。
+
+评分不调用模型，不增加诊断Token；过程标注缺失保留最终答案分数，整体评分异常单列unavailable，不改诊断状态或丢弃报告。Mock和无参考答案MCP保存not_applicable，不生成虚假准确率。评分写入失败时摘要明确显示“评分保存：失败”，JSON同时标记persistence_status=failed，已落盘诊断保留。用量不完整时终端明确标记“仅已知部分”。
+
+新诊断自动记录 `baseline-trace-v1`：决策前后状态、动作结构可用性与实际接受/拒绝、并发任务关联、模型/工具成本和终止原因均持久化到SQLite。可用 `scripts/export_baseline.py` 只读导出JSONL。动作概率和未确定奖励留空，不将编排日志冒充串行RL转移；完整字段与用法见 [基线记录协议](docs/BASELINE_LOGGING.md)。
 
 ## 源码入口与运行图
 
@@ -116,7 +131,7 @@ SQLite 使用同步短事务，会短暂占用事件循环，适合当前单机�
 ## 委派与收敛限制
 
 默认策略在 `configs/delegation.json`：初始最多 2 个任务，后续每轮最多追加 1 个任务，最多 2 轮重规划。必须先 wait_agents 收集本轮结果；没有新增内容就停止扩展。
-后续任务必须填写 evidence_gap，新角色还要填写 reuse_reason；已有空闲角色工具权限满足需求时，Scheduler 返回 reuse_available_agent，要求使用 assign_task。
+后续任务必须填写 evidence_gap，新角色还要填写 reuse_reason；已有空闲的同类型专家且工具权限满足需求时，Scheduler 返回 reuse_available_agent，要求使用 assign_task。跨专业缺口需选择相应专家，不扩大原专家权限。
 已消耗 Token 达到 75% 时拒绝 spawn/assign，保留剩余额度用于等待在途任务、反馈与报告。该比例仍基于软预算，不保证在途请求或报告一定不超限。
 
 ```bash
@@ -144,3 +159,21 @@ opspilot --db results/manual-console.sqlite3 serve --port 8082 --allow-real \
 页面提供可选的总 Token 和子任务 Token 预算输入；页面、CLI 与后端默认不限，只影响之后创建的新任务。总超时默认 600 秒，子任务超时独立配置。
 轨迹默认显示中文协作主线，可切换子任务工具观测、全部工具操作或原始开发事件；一条操作合并请求与返回，原始事件数量不是分析轮数。
 失败历史展示当时预算及原因，修改预算不会自动重试。子任务接近局部软限时会先尝试汇总，已采集证据即使任务耗尽仍保留，不承诺所有Benchmark案例一定完成。
+
+
+关键证据保护：专家可用critical_findings记录机制、原文依据、支持/反驳及不确定性；Master上下文中的关键证据台账不会被二次字符串裁剪，旧回执完整保留摘要。复用专家也保留前轮反证。软窗口不足会明确记录超出，不静默丢证据。报告同时依据官方全局Requires Target校验APP/NODE/NAMESPACE归属；不匹配时拒绝提交，程序不猜正确组件或改评分。上述结构修复已做Mock和已有日志的离线回归，真实效果尚待独立评测。
+
+
+补查以证据请求驱动：Master需说明缺哪项证据、要区分哪些候选、交给五类专家中的哪一类、用哪些已有工具及参数核查，以及无法获取观测时如何保留缺口。程序拒绝缺计划、专家不匹配、工具越权和无效参数；参数Schema可按需查询。执行结果仍需自反馈复核，不能把计划中的预期当作事实。CLI命令和默认参数不变，补查阶段会显示简短的“证据补查”进度。
+
+
+自反馈现在核对实际执行记录和原文引用：每项补查要说明已回答、仍不确定、无法取证或未执行；引文必须对应本次会话的真实返回。前轮未决项默认继承，解决时要明确引用证据。无法验证的事项会附入最终报告的evidence_limits，终端显示简短“证据边界”。程序验证来源与执行覆盖，因果判断仍由Master负责，不把反馈完成当作诊断正确。
+
+
+原30例积累集新基线可由用户手动一条命令启动：
+
+```bash
+python scripts/run_baseline_v2.py --real
+```
+
+结果默认写results/baseline-v2.sqlite3，原计划只读；Ctrl+C后同一命令续跑，跳过所有已记录/已尝试案例（包括失败、取消），不替换分数。支持--dry-run只看清单、--mock写独立合成测试库。版本冻结和中断后缺会话尝试的处理见[批量运行说明](docs/BASELINE_V2.md)。

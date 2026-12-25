@@ -9,8 +9,10 @@ from opspilot.harness.agent import AgentEvent
 
 
 class SQLiteEventStore:
-    def __init__(self, path: str | Path) -> None:
+    def __init__(self, path: str | Path, *, listener=None) -> None:
         self.path = Path(path)
+        self.listener = listener
+        self.listener_failed = False
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with closing(self._connect()) as connection, connection:
             connection.execute("""
@@ -34,11 +36,19 @@ class SQLiteEventStore:
     def append(self, event: AgentEvent) -> None:
         data = json.dumps(event.data, ensure_ascii=False, allow_nan=False)
         with closing(self._connect()) as connection, connection:
-            connection.execute(
+            cursor = connection.execute(
                 """INSERT INTO agent_events
                    (run_id, agent_name, kind, step, data, timestamp) VALUES (?, ?, ?, ?, ?, ?)""",
                 (event.run_id, event.agent_name, event.kind, event.step, data, event.timestamp),
             )
+            event_id = cursor.lastrowid
+        if self.listener is not None:
+            try:
+                self.listener(event)
+            except Exception:  # noqa: BLE001 - 展示故障不能中断已落盘的诊断事件。
+                self.listener_failed = True
+                self.listener = None
+        return event_id
 
     def get_events(self, run_id: str) -> list[AgentEvent]:
         with closing(self._connect()) as connection:

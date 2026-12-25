@@ -112,7 +112,8 @@ async def test_working_state_bounded_but_observations_remain_complete():
     result = master.scheduler.workers["a"].result
     result["answer"] = "long-secret-observation" * 10000
     state = master.working_state()
-    assert len(json.dumps(state)) < 4000
+    # 与运行时实际字符预算一致，避免把中文的JSON转义长度当上下文长度。
+    assert len(json.dumps(state, ensure_ascii=False)) < 4000
     assert "system_prompt" not in str(state)
     assert len(result["answer"]) > 100000
     await master.scheduler.close()

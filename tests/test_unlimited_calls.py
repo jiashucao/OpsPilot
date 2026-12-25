@@ -120,9 +120,8 @@ async def test_master_cannot_reintroduce_step_cap_in_unlimited_mode():
         json.dumps(
             {
                 "name": "worker",
-                "system_prompt": "s",
+                "expert_id": "workload_config",
                 "task": "t",
-                "tools": [],
                 "max_steps": 1,
             }
         ),

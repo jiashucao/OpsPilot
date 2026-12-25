@@ -44,7 +44,38 @@ def compact(messages, limit, *, state=None, recent_blocks=None):
     return prefix + [m for b in kept for m in b]
 
 
-def prepare_context(messages, limit, *, state=None, recent_blocks=None, run_id=None):
+def prepare_context(
+    messages, limit, *, state=None, recent_blocks=None, run_id=None, task_request=None
+):
+    """为当前专家任务单独保留请求；它不能替代该专家自己的工具历史。"""
+    request_message = (
+        {
+            "role": "user",
+            "content": "当前证据任务（候选及outcomes是待验证预期，不是观测；逐项反馈实际字段与差异，无法取证时保留缺口）：\n"
+            + json.dumps(task_request, ensure_ascii=False),
+        }
+        if task_request
+        else None
+    )
+    reserve = len(json.dumps(request_message, ensure_ascii=False)) if request_message else 0
+    context, info = _prepare_context(
+        messages, max(1, limit - reserve), state=state, recent_blocks=recent_blocks, run_id=run_id
+    )
+    if request_message:
+        context = context + [request_message]
+        sent = len(json.dumps(context, ensure_ascii=False))
+        if info is not None or sent > limit:
+            info = {
+                **(info or {"strategy": "protected_task_request", "archive_run_id": run_id}),
+                "active_request_chars": reserve,
+                "soft_limit_chars": limit,
+                "sent_chars": sent,
+                "soft_target_exceeded": sent > limit,
+            }
+    return context, info
+
+
+def _prepare_context(messages, limit, *, state=None, recent_blocks=None, run_id=None):
     """字符阈值是软目标；归档、结构化摘录后继续发送，不截断JSON协议。"""
     context = compact(messages, limit, state=state, recent_blocks=recent_blocks)
     if context is not None:
@@ -68,6 +99,7 @@ def prepare_context(messages, limit, *, state=None, recent_blocks=None, run_id=N
         "hypothesis_status",
         "tool",
         "name",
+        "evidence_ref",
     }
 
     def reduce(value, cap, width, key=""):
@@ -97,6 +129,17 @@ def prepare_context(messages, limit, *, state=None, recent_blocks=None, run_id=N
                     else clip(message["content"], cap * 3)
                 )
         reduced_state = reduce(state, cap, width) if state is not None else None
+        if isinstance(state, dict):
+            # 仅保护由context_provider构建的顶层台账；不信任工具JSON内的同名键。
+            # 台账来自有长度限制的回执字段，包含支持/反驳/缺口和来源，不做语义改写。
+            for protected_key in (
+                "decision_evidence",
+                "evidence_requests",
+                "review_decisions",
+                "evidence_limits",
+            ):
+                if protected_key in state:
+                    reduced_state[protected_key] = deepcopy(state[protected_key])
         context = compact(projected, limit, state=reduced_state, recent_blocks=recent_blocks)
         if context is not None:
             break
@@ -114,7 +157,28 @@ def prepare_context(messages, limit, *, state=None, recent_blocks=None, run_id=N
 
     info = {
         "strategy": "structured_excerpt",
+        "protected_state_keys": [
+            key
+            for key in (
+                "decision_evidence",
+                "evidence_requests",
+                "review_decisions",
+                "evidence_limits",
+            )
+            if isinstance(state, dict) and key in state
+        ],
+        "protected_evidence_chars": len(json.dumps(state["decision_evidence"], ensure_ascii=False))
+        if isinstance(state, dict) and "decision_evidence" in state
+        else 0,
+        "protected_request_chars": len(json.dumps(state["evidence_requests"], ensure_ascii=False))
+        if isinstance(state, dict) and "evidence_requests" in state
+        else 0,
         "string_target_chars": cap,
+        "protected_review_chars": len(
+            json.dumps(state.get("review_decisions", []), ensure_ascii=False)
+        )
+        if isinstance(state, dict)
+        else 0,
         "soft_limit_chars": limit,
         "sent_chars": len(json.dumps(context, ensure_ascii=False)),
         "archive_run_id": run_id,

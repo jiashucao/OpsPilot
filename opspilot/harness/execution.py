@@ -30,6 +30,7 @@ class AgentExecution:
 
     def __init__(self, runtime, spec, task):
         self.runtime, self.spec = runtime, spec
+        self.task = task
         self.schemas = runtime.tools.schemas(spec.tools)
         self.run_id, self.step, self.node = uuid4().hex, 0, "start"
         self.path = []
@@ -57,7 +58,15 @@ class AgentExecution:
 
     def record(self, kind, **data):
         event = AgentEvent(
-            self.run_id, self.spec.name, kind, self.step, {**data, "graph_node": self.node}
+            self.run_id,
+            self.spec.name,
+            kind,
+            self.step,
+            {
+                **data,
+                "graph_node": self.node,
+                **({"expert_id": self.spec.expert_id} if self.spec.expert_id else {}),
+            },
         )
         self.events.append(event)
         self.runtime.events.append(event)
@@ -130,8 +139,11 @@ class AgentExecution:
                 self.messages,
                 self.spec.max_context_chars,
                 state=self.runtime.context_provider() if self.runtime.context_provider else None,
-                recent_blocks=1 if self.runtime.context_provider else None,
+                recent_blocks=self.runtime.context_recent_blocks
+                if self.runtime.context_provider
+                else None,
                 run_id=self.run_id,
+                task_request=self.task.evidence_request,
             )
             if compaction:
                 self.record("context_compacted", **compaction)
@@ -154,6 +166,10 @@ class AgentExecution:
             tool_schema_chars=0
             if closing or repairing
             else len(json.dumps(schemas, ensure_ascii=False)),
+            tool_schemas=None if closing or repairing else schemas or None,
+            supplied_tool_names=[]
+            if closing or repairing
+            else [item["function"]["name"] for item in schemas],
         )
         try:
             response = await self.runtime.llm.chat(

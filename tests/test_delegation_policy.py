@@ -178,8 +178,10 @@ async def test_static_reuse_shared_by_all_experiment_modes(tmp_path):
     row = await service.run(MockModel(), MockEnvironment(), RunConfig(mode="fixed"))
     assert row["status"] == "completed"
     assert row["metrics"]["diagnostic_executed_calls"] == 2
-    assert row["metrics"]["diagnostic_cache_hits"] == 4
-    assert row["metrics"]["tool_calls"] == 6
+    # 两个可用专家各查一类工具，汇总Agent重查时复用这两个观测。
+    assert row["metrics"]["diagnostic_cache_hits"] == 2
+    assert row["metrics"]["tool_calls"] == 4
+    assert {a["expert_id"] for a in row["task_attempts"]} == {"workload_config", "application_logs"}
 
 
 async def test_cancelling_cache_waiter_preserves_original_execution():

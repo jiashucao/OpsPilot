@@ -1,6 +1,7 @@
 """适配本地官方工具源码；不读取 metadata/result 或过程标注。"""
 
 import asyncio
+import hashlib
 import importlib
 import sys
 from pathlib import Path
@@ -12,7 +13,11 @@ class NoArguments(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
-from opspilot.environments.taxonomy import public_fault_types
+from opspilot.environments.taxonomy import (
+    public_components,
+    public_fault_contracts,
+    public_fault_types,
+)
 from opspilot.harness.tools import Tool, ToolRegistry
 
 
@@ -53,6 +58,43 @@ class CloudOpsEnvironment:
     @property
     def fault_types(self):
         return public_fault_types(self.root, official_module)
+
+    @property
+    def components(self):
+        return public_components(self.root, official_module, self.system)
+
+    @property
+    def fault_contracts(self):
+        return public_fault_contracts(self.root, official_module)
+
+    @property
+    def provenance(self):
+        # 仅哈希诊断输入和公开工具源码，不读取metadata/标准答案或过程标注。
+        observations = (
+            "tool_cache.json",
+            "raw_data/k8s_states.json",
+            "raw_data/logs.json",
+            "raw_data/metrics.csv",
+            "raw_data/alert.json",
+        )
+        sources = (
+            "agents/cloudops_agent/tools/cloudops.py",
+            "agents/cloudops_agent/tools/snapshot.py",
+            "agents/cloudops_agent/runtime/contracts.py",
+        )
+
+        def hashes(base, names):
+            return {
+                name: hashlib.sha256((base / name).read_bytes()).hexdigest()
+                for name in names
+                if (base / name).is_file()
+            }
+
+        return {
+            "observation_files_sha256": hashes(self.case, observations),
+            "adapter_files_sha256": hashes(self.root, sources),
+            "static": True,
+        }
 
     def registry(self):
         source = official_module(self.root, "agents.cloudops_agent.tools.cloudops")

@@ -17,7 +17,17 @@ class FeedbackController:
         self.enabled = enabled
         self.history: list[dict] = []
 
-    def submit(self, worker, status, reflection, replanning, *, run_id=None, disposition=None):
+    def submit(
+        self,
+        worker,
+        status,
+        reflection,
+        replanning,
+        *,
+        run_id=None,
+        disposition=None,
+        evidence_review=None,
+    ):
         if not self.enabled:
             raise ValueError("Feedback disabled")
         if worker.result is None or not worker.future.done():
@@ -57,10 +67,14 @@ class FeedbackController:
             "requested_status": requested_status.value,
             "reflection": reflection,
             "replanning": replanning,
+            "evidence_review": deepcopy(evidence_review),
             "action_state": "pending" if disposition == "followup" else "closed",
             "disposition": disposition,
             "closure_reason": replanning if disposition != "followup" else None,
             "followup_attempt_id": None,
+            "evidence_request": deepcopy(
+                getattr(getattr(worker, "task", None), "evidence_request", None)
+            ),
         }
         # 补查必须经过新的语义比较才算兑现；失败/不确定的补查会产生新的未决项。
         for previous in self.history:
@@ -96,13 +110,15 @@ class FeedbackController:
         if item:
             item.update(action_state="awaiting_review", followup_attempt_id=worker.attempt_id)
 
-    def close(self, feedback_id, disposition, reason):
+    def close(self, feedback_id, disposition, reason, *, evidence_review=None):
         item = next((f for f in self.history if f["feedback_id"] == feedback_id), None)
         if item is None or item["action_state"] == "closed":
             raise ValueError("Feedback absent or already closed")
         if item["action_state"] == "awaiting_review":
             raise ValueError("Review supplementary task observation before closing")
         item.update(action_state="closed", disposition=disposition, closure_reason=reason)
+        if evidence_review is not None:
+            item["closure_review"] = deepcopy(evidence_review)
         return item
 
     def unresolved(self):
