@@ -17,7 +17,7 @@ const labels:Record<string,string> = {completed:'已完成',running:'执行中',
 async function api(path:string, options?:RequestInit){const r=await fetch('/api'+path, options);if(!r.ok){const error=await r.json().catch(()=>({detail:r.statusText}));throw new Error(typeof error.detail==='string'?error.detail:'请求参数无效');}return r.json();}
 function App(){
  const [sessions,setSessions]=useState<Session[]>([]),[selected,setSelected]=useState<string|null>(null),[run,setRun]=useState<Session|null>(null),[events,setEvents]=useState<Trace[]>([]);
- const [query,setQuery]=useState('checkout 服务响应缓慢并出现数据库连接超时，请定位根因。'),[mode,setMode]=useState('feedback'),[backend,setBackend]=useState('mock'),[environment,setEnvironment]=useState('mock'),[caseId,setCaseId]=useState('boutique/admission/1');
+ const [query,setQuery]=useState('checkout 服务响应缓慢并出现数据库连接超时，请定位根因。'),[mode,setMode]=useState('dynamic'),[backend,setBackend]=useState('mock'),[environment,setEnvironment]=useState('mock'),[caseId,setCaseId]=useState('boutique/admission/1');
  const [view,setView]=useState('diagnosis'),[tab,setTab]=useState('report'),[error,setError]=useState(''),[busy,setBusy]=useState(false),[cap,setCap]=useState({allow_real:false,cloudops:false}),[skills,setSkills]=useState<{effective:{name:string;kind:string;description:string;markdown:string}[]}>({effective:[]});
  const [evaluating,setEvaluating]=useState(false);
  const [modelOptions,setModelOptions]=useState(defaultModelOptions);

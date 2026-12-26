@@ -84,7 +84,7 @@ def require_own_database(db):
         raise ValueError("目标库不是本轮10例批次，拒绝混入历史数据；请选择不存在的新库")
 
 
-def run(plan_path, db, *, execution, runner=None):
+def run(plan_path, db, *, execution, runner=None, mode="dynamic"):
     plan_path, db = plan_path.resolve(), db.resolve()
     selected_cases(plan_path)
     if execution == "mock" and db == DEFAULT_DB:
@@ -97,6 +97,7 @@ def run(plan_path, db, *, execution, runner=None):
         runner=runner,
         case_ids=CASE_IDS,
         metadata=BATCH_METADATA,
+        mode=mode,
         fingerprint_provider=lambda: fingerprint(execution),
     )
 
@@ -201,6 +202,12 @@ def main():
     mode.add_argument("--summary", action="store_true", help="只读汇总本轮库，不启动诊断")
     parser.add_argument("--db", type=Path)
     parser.add_argument("--plan", type=Path, default=batch.DEFAULT_PLAN)
+    parser.add_argument(
+        "--mode",
+        choices=["dynamic", "feedback"],
+        default="dynamic",
+        help="默认dynamic不启用显式自反馈；feedback显式开启",
+    )
     args = parser.parse_args()
     try:
         if args.dry_run:
@@ -222,10 +229,10 @@ def main():
         execution = "real" if args.real else "mock"
         db = args.db or (DEFAULT_DB if args.real else MOCK_DB)
         print(
-            f"固定10例 · {'真实模型（产生费用）' if args.real else 'Mock'} · 串行执行\n结果库：{db.resolve()}",
+            f"固定10例 · {'真实模型（产生费用）' if args.real else 'Mock'} · {args.mode} · 串行执行\n结果库：{db.resolve()}",
             flush=True,
         )
-        run(args.plan, db, execution=execution)
+        run(args.plan, db, execution=execution, mode=args.mode)
         print("本轮汇总：" + json.dumps(summary(db), ensure_ascii=False), flush=True)
     except KeyboardInterrupt:
         raise SystemExit(130) from None

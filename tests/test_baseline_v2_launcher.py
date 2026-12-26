@@ -40,7 +40,7 @@ def fake_runner(seen, *, status="completed"):
             f"session-{len(seen)}",
             status,
             {
-                "config": {"case_id": case["case_id"], "mode": "feedback", "split": "accumulation"},
+                "config": {"case_id": case["case_id"], "mode": "dynamic", "split": "accumulation"},
                 "environment": "MockEnvironment",
             },
         )
@@ -192,5 +192,5 @@ def test_real_command_uses_same_interpreter_and_argument_array_only(monkeypatch,
     assert batch.real_case(case, tmp_path / "v2.sqlite3", tmp_path, 42) == 0
     assert seen["command"][:3] == [sys.executable, "-m", "opspilot.cli"]
     assert seen["command"][-1] == case["query"]
-    assert "--real" in seen["command"] and "feedback" in seen["command"]
+    assert "--real" in seen["command"] and "dynamic" in seen["command"]
     assert seen["pass_fds"] == (42,) and "shell" not in seen

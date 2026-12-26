@@ -234,7 +234,7 @@ class Master:
         environment,
         store,
         *,
-        feedback=True,
+        feedback=False,
         max_agents=8,
         concurrency=3,
         skill_loader=None,
@@ -271,22 +271,27 @@ class Master:
         self._register()
 
     def _evidence_request(self, args, expert_id, followup):
-        required = (
-            isinstance(args, Assign)
-            or followup is not None
-            or self.observations_collected
-            or self.scheduler.round_closed
-            or self.scheduler.round_index > 0
-        )
         if args.evidence_request is None:
-            if required:
-                raise ToolRejected(
-                    "evidence_request_required",
-                    expert_id=expert_id,
-                    next_action="填写缺失证据、候选、负责专家、有效工具参数/判别预期和无法验证时的处理",
-                )
-            return None
-        return validate_request(args.evidence_request, expert_id, self.scheduler.registry)
+            if not (
+                isinstance(args, Assign)
+                or followup is not None
+                or self.observations_collected
+                or self.scheduler.round_closed
+                or self.scheduler.round_index > 0
+            ):
+                return None
+            # 任务描述始终完整交付；短缺口只用于索引，不要求Master写工具脚本。
+            return validate_request(
+                EvidenceRequest(missing_evidence=(args.evidence_gap or args.task)[:300]),
+                expert_id,
+                self.scheduler.registry,
+            )
+        request = args.evidence_request
+        if not request.missing_evidence:
+            request = request.model_copy(
+                update={"missing_evidence": (args.evidence_gap or args.task)[:2000]}
+            )
+        return validate_request(request, expert_id, self.scheduler.registry)
 
     def _prior_uncertainties(self, attempt_id):
         return list(
@@ -480,7 +485,9 @@ class Master:
                 return {
                     "read_paused": True,
                     "new_content": False,
-                    "next_action": "重复内容已交付。执行阶段先wait_agents收集回执；复核阶段submit_feedback处理已得到的证据。不要继续read_observation。",
+                    "next_action": "重复内容已交付。执行阶段先wait_agents收集回执；复核阶段submit_feedback处理已得到的证据。不要继续read_observation。"
+                    if self.feedback.enabled
+                    else "重复内容已交付。本次未启用显式自反馈：收集未返回回执，按确切缺口补查，或使用已有证据finish_diagnosis；不要继续重复读取。",
                 }
             key = (
                 args.run_id,
@@ -570,6 +577,8 @@ class Master:
                 self._read_requires_review = True
                 delivered["next_action"] = (
                     "当前查询已交付完毕且出现重复。执行阶段先wait_agents收集回执；复核阶段submit_feedback，明确已有证据与缺口。"
+                    if self.feedback.enabled
+                    else "当前查询已交付完毕。本次未启用显式自反馈；按缺口派发新查询或finish_diagnosis保留证据边界，不再重复读取。"
                 )
             return delivered
 
@@ -778,9 +787,13 @@ class Master:
                 },
                 ensure_ascii=False,
             )
-            + "\nreview必须对待审专家逐一submit_feedback（引用evidence_ref即可）；不要为格式再读原文。"
-            "action按缺口补查或明确close_feedback；report调用finish_diagnosis。"
-            "证据不足保留unknown和边界，不能把普通文字或猜测包装成已完成报告。"
+            + (
+                "\nreview必须对待审专家逐一submit_feedback（引用evidence_ref即可）；不要为格式再读原文。"
+                "action按缺口补查或明确close_feedback；report调用finish_diagnosis。"
+                if self.feedback.enabled
+                else "\n按缺失证据派发或复用专家，等待回执后调用finish_diagnosis。"
+            )
+            + "证据不足保留unknown和边界，不能把普通文字或猜测包装成已完成报告。"
         )
 
     def available_tools(self):
@@ -1099,13 +1112,15 @@ class Master:
         prompt += "\n" + INVESTIGATION_GUIDANCE
         if any(m["kind"] == "diagnostic" for m in catalog):
             prompt += "\n每次spawn_agent必须显式选择相关诊断skills，程序会把所选正文注入子任务。不能只看目录就当作已加载。均不适用时显式空列表并写skill_skip_reason。"
+        if not self.feedback.enabled:
+            prompt += "\n本次显式自反馈关闭：不提交/关闭反馈，不为复核另开轮次。依据现有证据缺口动态选择专家补查；没有可取得的关键新证据时，用已有观测及明确边界finish_diagnosis。"
         if self.feedback.enabled:
             prompt += """\n自反馈执行协议：
 review阶段可submit_feedback或定向read_observation；action落实补查或关闭缺口；report提交报告。
 submit_feedback.review最少给citations（只写evidence_ref）、candidate_comparison、gap_status；checks默认省略，由程序从实际返回核对执行覆盖并附引用。
 quote可省略，程序附原文；若自己写quote则必须是真实子串。不要复制JSON转义层或为了引文反复读同一页。
 gap_status=answered/needs_followup/unverifiable/execution_blocked，对应证据足够/补查/无法验证/执行阻断；disposition可省略。
-改用其它来源回答计划问题时checks明确answered_alternative及理由。回执partial、错误/缺快照或仅模糊连接失败不能标已查清。
+checks为建议；以实际引用和缺口是否已回答判断收敛，不因未逐条执行建议就强制补查。回执partial、错误/缺快照或仅模糊连接失败不能标已查清。
 执行状态不匹配时程序保守降为needs_followup并保留缺口，检查返回的warnings及gap_status，不要反复提交同一复核。
 remaining_uncertainties保留缺口；解除旧问题可用prior_uncertainty_ids的短ID和evidence_refs。无法识别的解除项不会清除缺口，不必反复纠正长文本。
 未决反馈须关联补查或明确关闭；不要求每个假设SUPPORTED，排除也是进展。补查完成后仍须复核。

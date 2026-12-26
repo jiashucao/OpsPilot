@@ -9,7 +9,7 @@ from opspilot.environments.mock import MockEnvironment
 from opspilot.environments.taxonomy import public_fault_contracts
 from opspilot.harness.mock_model import MockModel, response
 from opspilot.orchestration.master import report_schema
-from opspilot.orchestration.service import DiagnosisService
+from opspilot.orchestration.service import DiagnosisService, RunConfig
 
 RULES = {
     "node_cordon_mismatch": {
@@ -93,7 +93,7 @@ async def test_rejected_terminal_submission_can_be_corrected_with_mock(tmp_path)
 
     service = DiagnosisService(tmp_path / "mock.sqlite3")
     model = Model()
-    run = await service.run(model, Environment())
+    run = await service.run(model, Environment(), RunConfig(mode="feedback"))
     assert run["status"] == "completed" and model.submissions == 2
     assert run["report"]["component"] == "app/checkout"
     events = service.events.session_events(run["id"])

@@ -134,7 +134,7 @@ def test_reused_cases_are_skipped_remaining_eight_mock_runs(source, tmp_path, mo
     assert value["recorded_cases"] == 10
     assert value["current_version_sessions"] == value["reports"] == 8
     assert value["reused_success_count"] == 2 and value["scored_sessions"] == 0
-    assert value["recorded_tokens"] == 8 * 150
+    assert value["recorded_tokens"] == 8 * 120
     assert pilot.run(plan, target, execution="mock", runner=forbid)["skipped"] == 10
 
 

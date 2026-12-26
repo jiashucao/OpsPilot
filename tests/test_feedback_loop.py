@@ -26,7 +26,7 @@ async def test_snapshot_isolated_and_stale_run_and_duplicate_review_rejected():
 
 @pytest.mark.parametrize("status", [FeedbackStatus.CONTRADICTED, FeedbackStatus.INCONCLUSIVE])
 async def test_gap_blocks_report_until_explicit_closure(status):
-    master = Master(MockModel(), MockEnvironment(), None)
+    master = Master(MockModel(), MockEnvironment(), None, feedback=True)
     worker = await completed_worker()
     master.scheduler.workers["investigator"] = worker
     master.scheduler.evidence.append({"observed": True})
@@ -84,7 +84,7 @@ async def test_supported_observation_does_not_force_another_task(tmp_path):
 async def test_dispatch_rejection_does_not_mark_feedback_as_executed():
     from opspilot.harness.agent import AgentSpec, AgentTask
 
-    master = Master(MockModel(), MockEnvironment(), None)
+    master = Master(MockModel(), MockEnvironment(), None, feedback=True)
     master.scheduler.spawn(
         AgentSpec(name="investigator", system_prompt="x", tools=("query_metrics",)),
         AgentTask(description="x"),
@@ -143,7 +143,7 @@ async def test_timeout_preserves_feedback_and_attempts_already_executed(tmp_path
 
 
 async def test_observation_search_survives_compaction_and_repeat_returns_reference():
-    master = Master(MockModel(), MockEnvironment(), None)
+    master = Master(MockModel(), MockEnvironment(), None, feedback=True)
     master.scheduler.observations["r1"] = {
         "evidence": [{"name": "query_metrics", "result": {"data": "CPU=12\nconnections=20"}}]
     }
@@ -168,7 +168,7 @@ async def test_observation_search_survives_compaction_and_repeat_returns_referen
 async def test_collected_round_hides_wait_and_convergence_requires_review_or_closure():
     from opspilot.harness.agent import AgentSpec, AgentTask
 
-    master = Master(MockModel(), MockEnvironment(), None)
+    master = Master(MockModel(), MockEnvironment(), None, feedback=True)
     master.scheduler.spawn(
         AgentSpec(name="probe", system_prompt="x", tools=("query_metrics",)),
         AgentTask(description="核查指标"),

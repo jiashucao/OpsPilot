@@ -79,7 +79,13 @@ async def test_repair_failure_preserves_original_observation_and_safe_error():
 
 async def test_receipt_repair_remains_cancellable():
     client = AsyncMock()
-    client.chat.return_value = response("bad JSON")
+
+    async def pending(*args, **kwargs):
+        if client.chat.await_count == 1:
+            return response("bad JSON")
+        await asyncio.Event().wait()
+
+    client.chat.side_effect = pending
     runtime = AgentRuntime(client, MockEnvironment().registry())
     with pytest.raises(TimeoutError):
         await asyncio.wait_for(

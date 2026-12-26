@@ -230,7 +230,7 @@ async def test_cancelling_cache_waiter_preserves_original_execution():
 async def test_master_shared_view_deduplicates_cached_observations():
     from opspilot.orchestration.master import Master
 
-    master = Master(MockModel(), MockEnvironment(), None)
+    master = Master(MockModel(), MockEnvironment(), None, feedback=True)
     for name in ["a", "b"]:
         master.scheduler.spawn(spec(name), task())
     await master.scheduler.wait([])
@@ -247,7 +247,7 @@ async def test_report_phase_keeps_feedback_closure_and_hides_expansion():
     from opspilot.orchestration.master import Master
 
     budget = Budget(max_tokens=100)
-    master = Master(BudgetedModel(MockModel(), budget), MockEnvironment(), None)
+    master = Master(BudgetedModel(MockModel(), budget), MockEnvironment(), None, feedback=True)
     assert "read_observation" in master.available_tools()
     budget.tokens = 75
     assert set(master.available_tools()) == {

@@ -210,7 +210,7 @@ async def test_dynamic_feedback_reuses_fixed_expert_and_persists_identity(tmp_pa
             return await super().chat(messages, tools)
 
     service = DiagnosisService(tmp_path / "reuse.sqlite3")
-    row = await service.run(ReuseModel(), MockEnvironment())
+    row = await service.run(ReuseModel(), MockEnvironment(), RunConfig(mode="feedback"))
     assert row["status"] == "completed" and row["metrics"]["agents_created"] == 1
     assert row["expert_pool_version"] == EXPERT_POOL_VERSION
     assert len(row["expert_pool"]) == 5

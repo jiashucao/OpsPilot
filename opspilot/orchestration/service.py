@@ -32,7 +32,7 @@ class Mode(StrEnum):
 
 
 class RunConfig(BaseModel):
-    mode: Mode = Mode.FEEDBACK
+    mode: Mode = Mode.DYNAMIC
     explicit_feedback: bool | None = None
     max_model_calls: int | None = Field(default=None, ge=1, le=500)
     max_tool_calls: int | None = Field(default=None, ge=1, le=1000)

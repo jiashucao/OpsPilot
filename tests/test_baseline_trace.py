@@ -169,7 +169,7 @@ async def test_failed_and_reused_dispatches_remain_distinct(tmp_path):
     from tests.test_feedback import ReplanningModel
 
     service = DiagnosisService(tmp_path / "followup.sqlite3")
-    row = await service.run(ReplanningModel(), MockEnvironment())
+    row = await service.run(ReplanningModel(), MockEnvironment(), RunConfig(mode="feedback"))
     records = load_baseline(service.db, row["id"])
     actions = [
         action for record in records if record["type"] == "decision" for action in record["actions"]

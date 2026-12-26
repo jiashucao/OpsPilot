@@ -178,7 +178,7 @@ async def test_mock_full_runner_records_results_stops_and_resumes(tmp_path, monk
             {"tokens": 0, "requests": 0, "unknown_usage": True, "cost_micro_cny": 999_000_000}
         )
     )
-    await runner.run(directory, 150)
+    await runner.run(directory, 120)
     progress = json.loads((directory / "progress.json").read_text())
     assert progress["completed"] == 1 and progress["state"] == "token_stop_line"
     assert progress["usage_complete"] is False

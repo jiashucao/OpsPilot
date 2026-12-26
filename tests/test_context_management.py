@@ -47,7 +47,7 @@ async def test_old_turns_removed_state_retained_and_archive_complete(tmp_path):
 
 
 async def test_field_errors_are_actionable_and_do_not_echo_input():
-    master = Master(MockModel(), MockEnvironment(), None)
+    master = Master(MockModel(), MockEnvironment(), None, feedback=True)
     result = await master.registry.execute(
         "assign_task",
         json.dumps({"agent_id": "a", "task": "t", "tools": ["secret-input-value"]}),
@@ -89,7 +89,7 @@ async def test_terminal_rejection_allows_correction():
 
 
 async def test_archived_observation_read_is_bounded_and_session_scoped():
-    master = Master(MockModel(), MockEnvironment(), None)
+    master = Master(MockModel(), MockEnvironment(), None, feedback=True)
     master.scheduler.observations["known"] = {"result": {"answer": "LONG_EVIDENCE_" * 1000}}
     result = await master.registry.execute(
         "read_observation", '{"run_id":"known","limit":200}', master.registry.names(), 1
@@ -103,7 +103,7 @@ async def test_archived_observation_read_is_bounded_and_session_scoped():
 
 
 async def test_working_state_bounded_but_observations_remain_complete():
-    master = Master(MockModel(), MockEnvironment(), None)
+    master = Master(MockModel(), MockEnvironment(), None, feedback=True)
     master.scheduler.spawn(
         AgentSpec(name="a", system_prompt="x" * 10000, tools=("query_metrics",)),
         AgentTask(description="x" * 10000),
@@ -149,7 +149,7 @@ def test_saved_real_history_replay_uses_less_message_space(sid):
 
 
 async def test_observation_search_keeps_matching_error_without_paging_tables():
-    master = Master(MockModel(), MockEnvironment(), None)
+    master = Master(MockModel(), MockEnvironment(), None, feedback=True)
     master.scheduler.observations["r"] = {
         "result": {"answer": "summary"},
         "evidence": [

@@ -86,7 +86,12 @@ def parser():
         action="store_true",
         help="输出完整会话JSON并关闭实时进度，默认显示阶段进度及结果摘要",
     )
-    run.add_argument("--mode", choices=list(Mode), default="feedback")
+    run.add_argument(
+        "--mode",
+        choices=list(Mode),
+        default="dynamic",
+        help="默认动态调度、不启用显式自反馈；feedback模式显式开启",
+    )
     run.add_argument("--query", help="故障描述；数据集案例需填写，Mock演示可省略")
     run.add_argument(
         "--real", action="store_true", help="启用真实API（产生费用）；数据集案例自动启用"

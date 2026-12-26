@@ -13,8 +13,18 @@ from opspilot.persistence.events import SQLiteEventStore
 
 
 def measure(db, session_id):
-    master = Master(MockModel(), MockEnvironment(), None)
     events = SQLiteEventStore(db).session_events(session_id)
+    # 按历史会话恢复开关，不用今天的默认值重新解释旧轨迹。
+    configs = [
+        event["data"].get("config", {})
+        for event in events
+        if event["kind"] == "baseline_episode_started"
+    ]
+    config = configs[0] if configs else {}
+    enabled = config.get("explicit_feedback")
+    if enabled is None:
+        enabled = config.get("mode", "feedback") != "dynamic"
+    master = Master(MockModel(), MockEnvironment(), None, feedback=enabled)
     has_expert_pool = any(
         event["kind"] == "run_started" and event["data"].get("expert_id") for event in events
     )
@@ -89,6 +99,10 @@ def measure(db, session_id):
                     hypothesis=args.get("hypothesis", ""),
                     expectation=args.get("expectation", ""),
                     result=None,
+                )
+                worker = master.scheduler.workers[args["name"]]
+                worker.future = SimpleNamespace(
+                    done=lambda worker=worker: worker.result is not None
                 )
             elif name == "master" and tool == "assign_task":
                 worker = master.scheduler.workers[args["agent_id"]]

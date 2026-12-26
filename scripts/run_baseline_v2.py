@@ -9,6 +9,7 @@ import sqlite3
 import subprocess
 import sys
 from contextlib import closing
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from uuid import uuid4
@@ -59,12 +60,24 @@ def recorded_sessions(path):
 def prepare_database(db, cases, manifest):
     rows = recorded_sessions(db)
     expected = {c["case_id"]: c["query"] for c in cases}
+    reused_ids = set()
+    if rows:
+        with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as connection:
+            if connection.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='pilot_reused_successes'"
+            ).fetchone():
+                reused_ids = {
+                    r[0]
+                    for r in connection.execute(
+                        "SELECT source_session_id FROM pilot_reused_successes"
+                    )
+                }
     for row in rows:
         cfg = row.get("config", {})
         if (
             cfg.get("case_id") not in expected
             or cfg.get("split") != "accumulation"
-            or cfg.get("mode") != "feedback"
+            or (cfg.get("mode") != manifest["mode"] and row["id"] not in reused_ids)
         ):
             raise ValueError("目标库含其它案例/模式/划分，拒绝混入；请使用新库")
         if (row.get("environment") == "MockEnvironment") != (manifest["execution"] == "mock"):
@@ -111,7 +124,7 @@ def attempt_state(db, case_id, state, code=None):
         )
 
 
-def real_case(case, db, root, lock_fd):
+def real_case(case, db, root, lock_fd, *, mode="dynamic"):
     return subprocess.run(
         [
             sys.executable,
@@ -122,7 +135,7 @@ def real_case(case, db, root, lock_fd):
             "run",
             "--real",
             "--mode",
-            "feedback",
+            mode,
             "--split",
             "accumulation",
             "--benchmark-root",
@@ -138,7 +151,7 @@ def real_case(case, db, root, lock_fd):
     ).returncode
 
 
-def mock_case(case, db, _root, _lock_fd):
+def mock_case(case, db, _root, _lock_fd, *, mode="dynamic"):
     from opspilot.cli_display import CliProgress, run_summary
     from opspilot.environments.mock import MockEnvironment
     from opspilot.evaluation.session import evaluate_run
@@ -147,9 +160,7 @@ def mock_case(case, db, _root, _lock_fd):
 
     async def execute():
         progress, sid = CliProgress(sys.stdout), uuid4().hex
-        progress.start(
-            SimpleNamespace(real=False, case_id="mock", mcp_url=None, mode="feedback"), sid
-        )
+        progress.start(SimpleNamespace(real=False, case_id="mock", mcp_url=None, mode=mode), sid)
         environment = MockEnvironment()
         environment.query = "合成流程测试（不读取Benchmark数据）：" + case["query"]
         service = DiagnosisService(
@@ -158,7 +169,7 @@ def mock_case(case, db, _root, _lock_fd):
         result = await service.run(
             MockModel(),
             environment,
-            RunConfig(mode="feedback", split="accumulation", case_id=case["case_id"]),
+            RunConfig(mode=mode, split="accumulation", case_id=case["case_id"]),
             session_id=sid,
         )
         result = await evaluate_run(service, result)
@@ -177,8 +188,11 @@ def run_batch(
     case_ids=None,
     metadata=None,
     fingerprint_provider=None,
+    mode="dynamic",
 ):
     plan_path, db = plan_path.resolve(), db.resolve()
+    if mode not in {"dynamic", "feedback"}:
+        raise ValueError("批量模式只支持dynamic或feedback")
     if db.is_relative_to(DEFAULT_PLAN.parent) or db in {
         plan_path,
         plan_path.parent / "runs.sqlite3",
@@ -201,7 +215,7 @@ def run_batch(
         "execution": execution,
         "cases": cases,
         "benchmark_root": str(Path(plan["root"]).resolve()),
-        "mode": "feedback",
+        "mode": mode,
         "split": "accumulation",
         "fingerprint": frozen,
         **({"batch_metadata": metadata} if metadata is not None else {}),
@@ -213,7 +227,7 @@ def run_batch(
         except BlockingIOError:
             raise ValueError("该结果库已有批量任务运行，拒绝重复启动") from None
         prepare_database(db, cases, manifest)
-        runner = runner or (real_case if execution == "real" else mock_case)
+        runner = runner or partial(real_case if execution == "real" else mock_case, mode=mode)
         started = skipped = failures = 0
         for index, case in enumerate(cases, 1):
             if current_fingerprint() != frozen:
@@ -279,6 +293,7 @@ def main():
     )
     parser.add_argument("--plan", type=Path, default=DEFAULT_PLAN)
     parser.add_argument("--db", type=Path)
+    parser.add_argument("--mode", choices=["dynamic", "feedback"], default="dynamic")
     args = parser.parse_args()
     if args.dry_run:
         cases = load_plan(args.plan.resolve())["cases"]
@@ -294,7 +309,7 @@ def main():
         "results/baseline-v2.sqlite3" if args.real else "results/baseline-v2-mock.sqlite3"
     )
     try:
-        run_batch(args.plan, db, execution="real" if args.real else "mock")
+        run_batch(args.plan, db, execution="real" if args.real else "mock", mode=args.mode)
     except KeyboardInterrupt:
         raise SystemExit(130) from None
     except (ValueError, RuntimeError, sqlite3.Error) as exc:

@@ -40,7 +40,7 @@ async def test_progress_is_visible_while_model_is_still_waiting(tmp_path):
         release.set()
         run = await task
     assert run["status"] == "completed" and "诊断结束" in stream.getvalue()
-    assert run["metrics"]["model_calls"] == 10
+    assert run["metrics"]["model_calls"] == 8
 
 
 def test_concurrent_experts_throttle_independently_and_heartbeat_reports_active():

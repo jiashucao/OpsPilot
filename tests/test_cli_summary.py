@@ -49,15 +49,15 @@ def test_default_run_prints_short_summary_and_keeps_full_record_and_console(
     assert "SYNTHETIC_QUERY_DEBUG" not in terminal.out
     assert "baseline_trace" not in terminal.out and "task_attempts" not in terminal.out
     assert len(terminal.out) < 4000 and not terminal.err
-    stages = ["Master规划", "专家取证", "自反馈", "生成报告", "诊断结束", "本地评分", "评分结束"]
+    stages = ["Master规划", "专家取证", "生成报告", "诊断结束", "本地评分", "评分结束"]
     assert all(stage in terminal.out for stage in stages)
     assert terminal.out.index("诊断结束") < terminal.out.index("本地评分")
     assert "资源消耗" in terminal.out and "会话记录" in terminal.out
     service = DiagnosisService(db)
     row = service.sessions.list()[0]
     assert row["id"] in terminal.out and row["status"] == "completed"
-    assert row["report"]["evidence"] and row["feedback"] and row["task_attempts"]
-    assert row["baseline_trace"] and row["metrics"]["model_calls"] == 10
+    assert row["report"]["evidence"] and not row["feedback"] and row["task_attempts"]
+    assert row["baseline_trace"] and row["metrics"]["model_calls"] == 8
     events = service.events.session_events(row["id"])
     console = [event for event in events if event["kind"] == "cli_console"]
     assert len(console) == 1 and "SYNTHETIC_QUERY_DEBUG" in console[0]["data"]["text"]
@@ -75,7 +75,7 @@ def test_json_opt_in_is_parseable_and_retains_full_session(
     cli.main()
     terminal = capsys.readouterr()
     row = json.loads(terminal.out)
-    assert row["status"] == "completed" and row["baseline_trace"] and row["feedback"]
+    assert row["status"] == "completed" and row["baseline_trace"] and not row["feedback"]
     assert row == DiagnosisService(db).sessions.get(row["id"])
     assert "SYNTHETIC_QUERY_DEBUG" not in terminal.out
     assert not terminal.err

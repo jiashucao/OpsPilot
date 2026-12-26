@@ -87,7 +87,7 @@ async def test_unlimited_tokens_still_counts_usage_and_limits_model_calls(tmp_pa
     assert ledger["tokens"] == budget.tokens == 2_000_000
     with pytest.raises(BudgetExceeded):
         await model.chat([])
-    master = Master(model, MockEnvironment(), None, worker_max_tokens=None)
+    master = Master(model, MockEnvironment(), None, worker_max_tokens=None, feedback=True)
     assert master.scheduler.convergence_reason() is None
     assert master.budget_state()["tokens_remaining"] is None
 
@@ -180,8 +180,7 @@ def test_worker_response_only_accepts_json_and_preserves_comparison():
     brief = result.brief()
     assert brief["evidence_count"] == 14 and len(brief["evidence"]) == 3
     assert brief["gaps"] == ["Need logs"]
-    with pytest.raises(ValueError):
-        TaskResponse.from_answer(raw)
+    assert TaskResponse.from_answer(raw) == result
     with pytest.raises(ValueError):
         TaskResponse.from_answer(json.dumps({**value, "hypothesis_status": "invented_status"}))
 
@@ -229,7 +228,9 @@ async def test_json_worker_does_not_send_raw_text_to_master(tmp_path):
         response(json.dumps(value)),
     ]
     store = SQLiteEventStore(tmp_path / "events.sqlite3")
-    master = Master(client, MockEnvironment(), store, policy=DelegationPolicy(enabled=False))
+    master = Master(
+        client, MockEnvironment(), store, policy=DelegationPolicy(enabled=False), feedback=True
+    )
     master.scheduler.spawn(
         AgentSpec(name="valid", system_prompt="s", output_format="task_json"),
         AgentTask(description="t"),

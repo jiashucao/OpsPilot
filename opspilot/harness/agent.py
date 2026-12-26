@@ -84,8 +84,9 @@ class TaskResponse(BaseModel):
 
     @classmethod
     def from_answer(cls, text):
-        # 拒绝Markdown/解释+JSON；原始回答只留在事件归档。
-        return cls.model_validate_json(text)
+        from opspilot.harness.receipt_json import decode_receipt
+
+        return cls.model_validate(decode_receipt(text))
 
     def brief(self):
         from opspilot.harness.context import excerpt

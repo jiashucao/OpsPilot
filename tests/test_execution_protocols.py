@@ -47,7 +47,7 @@ def test_projection_advances_repeated_page_without_losing_unread_text():
 
 
 async def test_execution_read_pause_cannot_be_bypassed_by_batch_or_limit_change_and_wait_reopens():
-    master = Master(MockModel(), MockEnvironment(), None)
+    master = Master(MockModel(), MockEnvironment(), None, feedback=True)
     try:
         spawn = await master.registry.execute(
             "spawn_agent",
@@ -238,11 +238,13 @@ async def test_exhausted_plan_text_call_is_not_a_receipt_or_new_execution():
             self.step += 1
             if self.step == 1:
                 return response(name="query", arguments={"service": "checkout"})
-            assert not tools
+            assert tools  # checks完成后仍允许围绕目标定向核查。
             if self.step == 2:
                 return response(packet(arguments={"service": "other"}))
             assert self.step == 3
-            assert any("当前没有可用查询" in m.get("content", "") for m in messages)
+            assert any(
+                "investigation_scope_expansion_required" in m.get("content", "") for m in messages
+            )
             return response(receipt("partial"))
 
     result = await AgentRuntime(Model(), registry).run(
@@ -266,6 +268,7 @@ async def test_exhausted_plan_text_call_is_not_a_receipt_or_new_execution():
     assert json.loads(result.answer)["task_completion"] == "partial"
     assert not any(e.kind == "receipt_validation_failed" for e in result.events)
     assert any(
-        e.kind == "tool_finished" and e.data["result"].get("error") == "outside_evidence_plan"
+        e.kind == "tool_finished"
+        and e.data["result"].get("error") == "investigation_scope_expansion_required"
         for e in result.events
     )

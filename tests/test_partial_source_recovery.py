@@ -261,10 +261,10 @@ async def test_listed_file_can_be_read_in_same_planned_task_without_scope_expans
             self.step += 1
             names = {t["function"]["name"] for t in tools or []}
             if self.step == 1:
-                assert names == {"ListCodeFiles"}
+                assert {"ListCodeFiles", "GetSourceCode"} <= names
                 return response(name="ListCodeFiles", arguments={"app_name": "checkout"})
             if self.step == 2:
-                assert names == {"GetSourceCode"}
+                assert "GetSourceCode" in names
                 return response(
                     name="GetSourceCode",
                     arguments={"app_name": "other", "file_path": "lib/handler.go"},
@@ -276,7 +276,7 @@ async def test_listed_file_can_be_read_in_same_planned_task_without_scope_expans
                 return response(
                     name="GetSourceCode", arguments={"app_name": "checkout", "file_path": path}
                 )
-            assert not names
+            assert "GetSourceCode" in names
             raw = next(
                 json.loads(m["content"])["data"] for m in reversed(messages) if m["role"] == "tool"
             )
@@ -393,7 +393,11 @@ async def test_cached_listing_with_unread_source_is_not_a_dead_end():
             if not outputs:
                 return response(name="ListCodeFiles", arguments={"app_name": "checkout"})
             names = {t["function"]["name"] for t in tools or []}
-            if self.read_source and "GetSourceCode" in names:
+            if (
+                self.read_source
+                and "GetSourceCode" in names
+                and not any("SYNTHETIC_OBSERVED_CODE" in m["content"] for m in outputs)
+            ):
                 return response(
                     name="GetSourceCode",
                     arguments={"app_name": "checkout", "file_path": "lib/handler.go"},
@@ -562,7 +566,7 @@ async def test_end_to_end_mock_recovers_partial_timeout_then_reads_known_source(
     row = await service.run(
         RecoveryMockModel(),
         SourceRecoveryMockEnvironment(),
-        RunConfig(timeout=5, worker_timeout=0.25),
+        RunConfig(mode="feedback", timeout=5, worker_timeout=0.25),
     )
     assert row["status"] == "completed" and row["report"]["fault_type"] == "unknown"
     assert row["task_attempts"][0]["observation"]["error"] == "worker_timeout"

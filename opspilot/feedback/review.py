@@ -386,7 +386,10 @@ def validate_review(
             status = "inconclusive"
             warnings.append("check_execution_status_mismatch")
         if status not in {"answered", "answered_alternative"}:
-            gaps.append(f"检查{index}尚未回答：{check.get('target') or check['tool']}"[:400])
+            if (request or {}).get("execution_policy") == "goal":
+                warnings.append("suggested_check_not_performed")
+            else:
+                gaps.append(f"检查{index}尚未回答：{check.get('target') or check['tool']}"[:400])
         normalized.append(item.model_copy(update={"status": status, "evidence_refs": refs}))
     review.checks = normalized
     if review.gap_status == "answered" and (

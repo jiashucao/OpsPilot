@@ -20,8 +20,11 @@ def seed(
     *,
     allow_previous_version=False,
     execution="real",
+    mode="dynamic",
 ):
     source, target, plan_path = source.resolve(), target.resolve(), plan_path.resolve()
+    if mode not in {"dynamic", "feedback"}:
+        raise ValueError("批量模式只支持dynamic或feedback")
     if source == target or target.exists():
         raise ValueError("新库必须尚不存在，不覆盖任何已有数据库")
     pilot.require_own_database(source)
@@ -59,7 +62,7 @@ def seed(
             cfg = payload["config"]
             if (
                 cfg.get("split") != "accumulation"
-                or cfg.get("mode") != "feedback"
+                or cfg.get("mode") not in {"dynamic", "feedback"}
                 or payload["query"] != wanted[key]["query"]
             ):
                 raise ValueError("成功记录的描述/划分/模式不匹配")
@@ -80,6 +83,7 @@ def seed(
                     "python",
                 )
             )
+            same = same and cfg.get("mode") == mode
             if not same and not allow_previous_version:
                 raise ValueError("来源版本/配置不同；只有明确允许复用旧版本时才能导入")
             events = src.execute(
@@ -119,7 +123,7 @@ def seed(
             "execution": execution,
             "cases": cases,
             "benchmark_root": saved["benchmark_root"],
-            "mode": "feedback",
+            "mode": mode,
             "split": "accumulation",
             "fingerprint": current,
             "batch_metadata": pilot.BATCH_METADATA,
@@ -167,10 +171,16 @@ def main():
     parser.add_argument("--source", type=Path, required=True)
     parser.add_argument("--db", type=Path, required=True)
     parser.add_argument("--allow-previous-version", action="store_true")
+    parser.add_argument("--mode", choices=["dynamic", "feedback"], default="dynamic")
     args = parser.parse_args()
     print(
         json.dumps(
-            seed(args.source, args.db, allow_previous_version=args.allow_previous_version),
+            seed(
+                args.source,
+                args.db,
+                allow_previous_version=args.allow_previous_version,
+                mode=args.mode,
+            ),
             ensure_ascii=False,
             indent=2,
         )

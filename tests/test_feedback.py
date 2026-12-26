@@ -217,7 +217,7 @@ async def test_ablation_does_not_expose_or_record_feedback(tmp_path):
 async def test_feedback_ack_avoids_duplicating_observation():
     from opspilot.orchestration.master import Master
 
-    master = Master(MockModel(), MockEnvironment(), None)
+    master = Master(MockModel(), MockEnvironment(), None, feedback=True)
     worker = await completed_worker()
     master.scheduler.workers["investigator"] = worker
     result = await master.registry.execute(

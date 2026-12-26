@@ -44,7 +44,7 @@ async def execute(master, name, args):
 
 
 async def ready_master():
-    master = Master(MockModel(), MockEnvironment(), None)
+    master = Master(MockModel(), MockEnvironment(), None, feedback=True)
     result = await execute(
         master,
         "spawn_agent",
@@ -61,7 +61,7 @@ async def ready_master():
     return master
 
 
-async def test_missing_plan_rejected_before_consuming_round_or_link():
+async def test_followup_without_tool_script_uses_evidence_goal():
     master = await ready_master()
     try:
         before = master.scheduler.round_index, len(master.scheduler.attempts)
@@ -70,9 +70,10 @@ async def test_missing_plan_rejected_before_consuming_round_or_link():
             "assign_task",
             {"agent_id": "metrics", "task": "再看一下", "evidence_gap": "再查指标"},
         )
-        assert result["error"] == "evidence_request_required"
-        assert before == (master.scheduler.round_index, len(master.scheduler.attempts))
-        assert master.feedback.history[0]["action_state"] == "pending"
+        assert result["ok"]
+        assert len(master.scheduler.attempts) == before[1] + 1
+        assert master.feedback.history[0]["action_state"] == "awaiting_review"
+        assert master.scheduler.workers["metrics"].task.evidence_request["checks"] == []
     finally:
         await master.scheduler.close()
 
@@ -83,7 +84,6 @@ async def test_missing_plan_rejected_before_consuming_round_or_link():
         (plan("application_logs", "query_logs"), "evidence_expert_mismatch"),
         (plan(tool="query_logs"), "evidence_tool_unavailable"),
         (plan(tool="invented_rtt_tool"), "evidence_tool_unavailable"),
-        (plan(arguments={}), "evidence_tool_arguments_invalid"),
     ],
 )
 async def test_invalid_plan_does_not_schedule_or_change_feedback(inquiry, code):
@@ -113,12 +113,15 @@ async def test_valid_reuse_is_linked_and_does_not_auto_close_feedback():
         assert result["ok"] and master.scheduler.created == 1
         worker = master.scheduler.workers["metrics"]
         saved = master.scheduler.attempts[worker.attempt_id]
-        assert saved["task"]["evidence_request"] == plan()
+        assert saved["task"]["evidence_request"] == {**plan(), "execution_policy": "goal"}
         assert saved["source_feedback_id"] == parent["feedback_id"]
         assert saved["source_run_id"] == parent["observation"]["run_id"]
         await execute(master, "wait_agents", {})
         assert master.feedback.history[0]["action_state"] == "awaiting_review"
-        assert master.working_state()["evidence_requests"][0]["request"] == plan()
+        assert master.working_state()["evidence_requests"][0]["request"] == {
+            **plan(),
+            "execution_policy": "goal",
+        }
         master.feedback.submit(
             worker,
             FeedbackStatus.INCONCLUSIVE,
@@ -127,7 +130,10 @@ async def test_valid_reuse_is_linked_and_does_not_auto_close_feedback():
             disposition="unverifiable",
         )
         assert master.feedback.history[0]["action_state"] == "closed"
-        assert master.feedback.history[-1]["evidence_request"] == plan()
+        assert master.feedback.history[-1]["evidence_request"] == {
+            **plan(),
+            "execution_policy": "goal",
+        }
     finally:
         await master.scheduler.close()
 
@@ -165,7 +171,6 @@ async def test_schema_lookup_is_read_only_and_unavailable_can_close_without_disp
     [
         {"candidates": ["同一候选", "同一候选"]},
         {"if_unavailable": ""},
-        {"checks": []},
     ],
 )
 def test_vague_or_incomplete_structure_is_invalid(updates):
@@ -181,10 +186,9 @@ def test_outcomes_cover_each_candidate_and_permission_checks_never_execute():
         == original["checks"][0]["outcomes"]
     )
     registry = MockEnvironment().registry()
-    assert (
-        validate_request(EvidenceRequest.model_validate(plan()), "workload_config", registry)
-        == plan()
-    )
+    assert validate_request(
+        EvidenceRequest.model_validate(plan()), "workload_config", registry
+    ) == {**plan(), "execution_policy": "goal"}
     assert registry.executed_calls == 0
     assert len(EXPERTS) == 5
 
@@ -201,7 +205,10 @@ async def test_dynamic_without_feedback_still_requires_followup_evidence():
         result = await execute(
             master, "assign_task", {"agent_id": "metrics", "task": "再查", "evidence_gap": "more"}
         )
-        assert result["error"] == "evidence_request_required"
+        assert result["ok"]
+        assert (
+            master.scheduler.workers["metrics"].task.evidence_request["missing_evidence"] == "more"
+        )
         assert not master.feedback.history
     finally:
         await master.scheduler.close()

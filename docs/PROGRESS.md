@@ -951,3 +951,29 @@ CLI --timeout改默认不限，新增--worker-timeout/--request-timeout/--tool-t
 run_pilot10.summary排除复用行及事件的当前版本报告/评分/Token计数，复用结果和历史Token单列；原默认无导入库行为不变。实际创建results/pilot10-current-with-successes.sqlite3：导入boutique/scheduling/150（0b54e1cbe4384a62bb95f0ab8378661a）、boutique/service/3（53b0d47c1d374d38a359bae0a48c8464），共2会话/1189事件/2评分；其余8例未启动，新发生Token=0。manifest与当前fingerprint、10例清单完全一致，完整性检查ok，源库SHA256不变且三张表逐行相同。
 
 新增6项合成专项：原始行/旧版本/费用统计分离、只跑剩余8例的Mock集成及再次全跳过、跨版本显式同意、拒绝覆盖、拒绝活动源、禁止Mock真实混合。全量417 passed（18.74秒），Ruff/check与140文件格式、git diff --check通过。验证结果results/pilot10-reuse-checks-20261226/{VALIDATION.json,seed-result.json,summary.json,pytest.txt}。未真实运行/训练、未自动续跑，历史数据不动，未提交推送。
+
+
+## 2026-12-26：默认关闭显式自反馈；只读审计正在运行的长会话
+
+用户要求默认关闭自反馈，期间要求检查半小时未完成的案例。RunConfig/CLI/Master缺省改为dynamic/feedback=False，网页初选、新生成批量计划、30例和10例启动器同步；显式--mode feedback和API explicit_feedback覆盖继续有效。关闭模式不注册反馈工具，不要求反馈复核/关闭阶段；保留固定五专家、并行动态派发、按证据缺口补查、静态Skill、报告校验。重复读取提示与普通文字继续提示按开关分支，避免关闭时指向不存在的反馈工具。未增加时间/Token/轮数上限。
+
+批次模式纳入清单，旧模式/旧指纹拒绝续接，不修改历史manifest。已授权复用的成功行保留原模式与来源；prepare_database仅对pilot_reused_successes中原会话豁免目标模式一致性，案例/划分/环境和批次清单仍校验，费用独立统计。离线上下文回放按历史配置恢复反馈开关，合成worker future按记录完成状态投影；不执行历史工具或写回历史。
+
+只读检查results/pilot10-current-with-successes.sqlite3会话55ec343c3d064a1a9e7fa63bf2afe170（boutique/codedefect/7）：13:41:17启动，末条14:13:45；244次模型请求，已知7,251,453 Token，Master5,795,317，五类专家均参与。close_feedback成功2次、tool_execution_failed31次、evidence_review_required3次；旧补查处awaiting_review，close拒绝却只返回泛化错误，Master重复关闭。同一反馈未完成复核造成协议循环，不能归因为正常深度调查或仅模型接口慢。已建议手动Ctrl+C，未替用户终止进程。最新Master run_finished=cancelled，但sessions仍running、无报告；未修写数据库或伪造终态。关闭默认反馈仅避免新默认会话进入该强制链，未声称修好了显式反馈的旧任务状态问题。
+
+最终423 passed（16.17秒），新增6项默认/覆盖/批次模式隔离专项；原反馈协议专项改为显式开启，保留覆盖。默认动态五专家与旧日志离线投影回归通过。独立CLI Mock：dynamic报告成功、0反馈、8调用/120合成Token；显式feedback报告成功、2反馈、10调用/150合成Token。这是Mock预设用量，不是真实节省比例。Ruff检查/141文件格式、TypeScript --noEmit、git diff --check通过。验收results/feedback-default-off-checks-20261226/{VALIDATION.json,running-case-audit.json,dynamic-mock.json,feedback-mock.json}。未启动真实实验/训练，未改.env、历史会话、评分和费用；未提交推送。
+
+
+## 2026-12-26：按用户确认放松Master工具脚本绑定，修复源码完成判定与回执
+
+保留本轮之前的未提交修改。用户授权围绕最新15分钟失败日志修复，默认仍dynamic/显式反馈关闭；固定五模板、静态Skill、动态调度与显式反馈选项保留。未使用真实API或重启实验。
+
+证据请求v3：Master只需task/evidence_gap和负责专家，evidence_request与candidates/checks可选；补查缺请求时从已有任务保存目标，缺missing_evidence时沿用task/evidence_gap，不猜专家。checks只作建议，不预验证具体工具参数、不按建议裁掉专家工具、不强制逐项匹配。不存在/越权工具建议、专家不匹配仍拒绝；真实执行仍经ToolRegistry白名单/参数Schema/缓存/取消。QueryFocus覆盖service/service_name/app_name，保留已指定对象与跨对象扩展边界，不把资源列表当扫描授权。显式反馈v3对实际引用和语义缺口复核，不单因建议未覆盖强制补查。
+
+源码实际读取可完成自然语言ListCodeFiles依赖，执行覆盖台账不再充当语义完成凭据；移除attempted_checks数量不足强制重新执行门禁。列出文件只读未读正文、或完全没有成功工具观测时，completed保守降partial/INCONCLUSIVE并记录原因，保留原字段与至多50条原始缺口。已成功且授权的源码（包括Master指定已知路径）在静态缓存下可再次引用，仍校验权限与参数，不产生重复实际读取或新独立证据。
+
+回执新增receipt_json确定性解析：单个JSON对象、围栏、解释前缀、JSON字符串包装、字符串外转义空白；引文内容不改、多个对象不猜、非法枚举仍拒绝。ReceiptRepair复用该解析器，修复锁定有效字段；至少两次修复且同字段/错误类型连续不变，返回receipt_repair_stalled，原工具证据完整保留。修复阶段工具/DSML仍不能执行。没有加回总时限、Token或Agent轮数上限。
+
+新scripts/replay_goal_protocol.py只读回归最新results/no-feedback-single-20261226-223253.sqlite3：90次历史派发，旧拒绝81次中的67次新校验可接受；14次仍存在缺专家/非法顶层字段，拒绝保留。31条回执严格有效9、包装恢复后有效22。源码Runtime使用原日志固定响应/成功工具返回，无环境访问：2次源码成功读取、5条历史响应、1次格式修复、completed，无evidence_task_incomplete。不是新运行或真实Token/准确率预测。源库SHA256前后一致，不改会话/评分/费用。
+
+最终434 passed（13.31秒），新增13项目标/参数执行校验/源码自然语言计划和静态缓存/JSON包装内容保全/多对象拒绝/格式停滞/反馈建议不强制补查/原日志只读Runtime回归；旧固定脚本测试按目标驱动语义更新，仍覆盖越权、跨对象、参数错误、取消、五专家和失败前证据入账。独立CLI dynamic Mock报告成功、0反馈、8调用/120合成Token；显式feedback报告成功、2反馈、10调用/150合成Token。Ruff检查、144文件格式、git diff --check通过。验收results/goal-protocol-checks-20261226/{REPORT.md,VALIDATION.json,offline-replay.json,pytest-final.txt,dynamic-mock.json,feedback-mock.json}。未改.env、未真实运行/训练、未提交推送，历史库/评分/费用不动。

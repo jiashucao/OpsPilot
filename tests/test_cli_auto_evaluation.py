@@ -152,7 +152,7 @@ async def test_evaluator_failure_is_saved_without_losing_completed_diagnosis(
     assert "joint_accuracy" not in result["evaluation"]
     assert "PRIVATE_PROVIDER_DETAILS" not in json.dumps(result)
     assert DiagnosisService(db).sessions.get(result["id"])["evaluation"] == result["evaluation"]
-    assert calls.count("model") == 10
+    assert calls.count("model") == 8
 
 
 async def test_plain_mock_run_saves_not_applicable_instead_of_fake_score(tmp_path, monkeypatch):

@@ -74,7 +74,7 @@ def test_ten_mock_resume_and_summary_never_start_real(pilot_plan, tmp_path, monk
     assert batch.recorded_sessions(db) == rows
     value = pilot.summary(db)
     assert value["reports"] == 10 and value["scored_sessions"] == 0
-    assert value["recorded_tokens"] == 1500
+    assert value["recorded_tokens"] == 1200
 
 
 def test_interrupted_reservation_and_failed_cases_are_skipped(pilot_plan, tmp_path):
@@ -128,3 +128,15 @@ def test_held_out_overlap_is_rejected(pilot_plan):
     pilot_plan.write_text(json.dumps(value))
     with pytest.raises(ValueError, match="重叠"):
         pilot.selected_cases(pilot_plan)
+
+
+def test_explicit_feedback_batch_and_mode_change_refuses_resume(pilot_plan, tmp_path):
+    db = tmp_path / "feedback.sqlite3"
+    result = pilot.run(pilot_plan, db, execution="mock", mode="feedback")
+    assert result["started"] == 10
+    rows = batch.recorded_sessions(db)
+    assert all(r["config"]["mode"] == "feedback" and r["feedback"] for r in rows)
+    before = hashlib.sha256(db.read_bytes()).hexdigest()
+    with pytest.raises(ValueError):
+        pilot.run(pilot_plan, db, execution="mock")
+    assert hashlib.sha256(db.read_bytes()).hexdigest() == before

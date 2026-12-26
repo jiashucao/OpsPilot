@@ -19,7 +19,7 @@ async def test_plain_run_stays_mock(tmp_path, monkeypatch):
     assert run["status"] == "completed" and run["model"] == "MockModel"
     assert run["environment"] == "MockEnvironment"
     assert run["query"] == MockEnvironment.query
-    assert run["config"]["mode"] == "feedback" and run["feedback"]
+    assert run["config"]["mode"] == "dynamic" and not run["feedback"]
 
 
 @pytest.mark.parametrize("legacy_real_flag", [False, True])
@@ -74,7 +74,7 @@ async def test_case_and_query_select_default_dataset_and_real_client(
     assert environments == [
         (str(cli.DEFAULT_BENCHMARK_ROOT), "boutique/admission/1", "Service unreachable")
     ]
-    assert run["status"] == "completed" and run["config"]["mode"] == "feedback"
+    assert run["status"] == "completed" and run["config"]["mode"] == "dynamic"
     assert run["config"]["timeout"] is None and run["config"]["split"] == "demo"
     assert run["config"]["case_id"] == "boutique/admission/1"
 

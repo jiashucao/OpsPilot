@@ -205,3 +205,17 @@ Worker每轮看到缺口/执行进度。结构化checks既是查询计划也是�
 ## 2026-12-26：时间上限可关闭，默认不限
 
 RunConfig.timeout/worker_timeout/tool_timeout、AgentSpec.tool_timeout和Settings.llm_timeout均支持None，0/none/off输入归一化为None；正有限秒数仍可配置。默认不设业务deadline；asyncio.timeout(None)保留取消传播。总时限与Worker时限取已配置有限值的最小值，均空时不自行补回90/600秒；Master收集回执工具也不补回隐式等待时限。工具超时传递到所有模式的实际专家，模型SDK/httpx请求明确使用timeout=None。CLI run的--request-timeout（默认None）覆盖旧LLM_TIMEOUT，避免旧.env值使“总时限取消”实际仍被60秒截断。持久化运行配置/模型provenance记录实际None，原批次不追改，不因取消时限添加Token/轮数上限。
+
+
+## 2026-12-26 当前默认：动态调度，不启用显式自反馈
+
+用户要求默认关闭自反馈，替代早期CLI默认feedback约定。RunConfig与CLI默认dynamic，Master缺省feedback=False；网页初选、新批量计划和两种批量启动器同步。五专家模板、证据请求、并发/复用、静态Skill和报告证据校验不变；关闭时不注册submit_feedback/close_feedback、不设置反馈阶段门禁，继续支持按缺口补查。反馈模式与explicit_feedback覆盖保留，离线回放按历史配置恢复开关。当前运行任务与历史清单不追改；新模式新建结果库，授权复用的历史成功行保留来源/模式并单独统计。
+
+
+## 2026-12-26 后续：目标驱动的证据请求v3
+
+用户授权放松Master对工具步骤/参数的预先绑定，修复源码完成判定与回执。evidence_request可选，缺失时补查从完整task/evidence_gap生成短目标台账；expert_id仍由固定五模板决定。candidates/checks可选，checks仅建议，不预校验其参数或缩小工具集合；实际调用仍经ToolRegistry白名单/Schema/超时/缓存，任务对象扩展须Master明确授权。计划中的未知元字段不授予权限，忽略；不存在或越权工具仍拒绝。
+
+移除按attempted_checks数量强制重启执行的门禁；改为实际观测完成边界：无成功返回、源码仅列文件未读正文时保守partial，保留证据及缺口，不驱动固定重读循环。ListCodeFiles自然语言依赖可绑定到实际列出的同app读取；绑定仅作执行审计，不证明所有语义目标已解决。静态缓存内的已读源码可再引用，权限/参数检查依旧执行。显式反馈对v3以真实引用与语义缺口复核，建议checks未覆盖不会单独触发补查；历史v2数据不改写。
+
+回执先确定性恢复一个JSON对象的传输包装；只归一化字符串外转义空白，严格验证业务字段，多个对象拒绝猜选。修复仍不能执行工具，锁定已有效字段；至少两次修复且相同错误字段/类型连续不变时以receipt_repair_stalled结束当前专家并保留原始工具证据，交Master处理缺口。没有新增总Token、Agent轮数或时间限额。

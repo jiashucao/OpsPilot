@@ -127,14 +127,7 @@ class AgentExecution:
         )
         if not set(available).issubset(self.spec.tools):
             raise ValueError("Dynamic tool selection cannot grant new permissions")
-        # 结构化补查是有限的证据任务，不让专家在计划执行后继续扫描其它服务。
-        checks = (self.task.evidence_request or {}).get("checks", [])
-        if self.spec.expert_id and checks:
-            remaining_names = {
-                c["tool"] for i, c in enumerate(checks) if i not in self.attempted_checks
-            }
-            remaining_names.update(self.source_reads.available())
-            available = tuple(name for name in available if name in remaining_names)
+        # 工具权限由专家模板决定；Master的checks仅作建议，不裁掉执行所需工具。
         return {
             "available": available,
             "closing": closing,
@@ -191,7 +184,7 @@ class AgentExecution:
                             ensure_ascii=False,
                         )
                         + (
-                            "\n计划查询已全部尝试，请提交JSON回执；失败/缺快照记partial或blocked，不能声称已查清。"
+                            "\n当前无可用工具；按已有观测提交回执，未回答目标记partial或blocked。"
                             if self.task.evidence_request and not available
                             else "\n已列出的源码文件可以在当前任务继续GetSourceCode，无需再次派发。文件描述不是语句证据，读取相关文件后再回执。"
                             if self.source_reads.available()
@@ -304,6 +297,13 @@ class AgentExecution:
             if not isinstance(actual_arguments, dict):
                 actual_arguments = {}
             source_read = self.source_reads.allows(name, actual_arguments)
+            pair = (actual_arguments.get("app_name"), actual_arguments.get("file_path"))
+            cached_source_read = (
+                self.runtime.tools.cache_enabled
+                and all(isinstance(value, str) for value in pair)
+                and pair in self.source_reads.read
+                and name in self.source_reads.tools
+            )
             deferred = self.source_reads.matching_deferred_check(
                 checks, self.attempted_checks, name, actual_arguments
             )
@@ -314,6 +314,7 @@ class AgentExecution:
                 self.source_reads.enabled
                 and name in self.source_reads.tools
                 and not source_read
+                and not cached_source_read
                 and not matching
             ):
                 result = {
@@ -321,15 +322,7 @@ class AgentExecution:
                     "error": "source_file_not_authorized",
                     "next_action": "只读取当前任务实际列出的同app文件，或Master明确指定的文件；不猜路径、不跨app。",
                 }
-            elif self.spec.expert_id and checks and not matching and not source_read:
-                result = {
-                    "ok": False,
-                    "error": "outside_evidence_plan",
-                    "next_action": "只执行尚未尝试的checks及其参数；其它证据问题写入回执gaps，由Master调度。",
-                }
-            elif (
-                self.spec.expert_id and not checks and not self.query_focus.allows(actual_arguments)
-            ):
+            elif self.spec.expert_id and not self.query_focus.allows(actual_arguments):
                 result = {
                     "ok": False,
                     "error": "investigation_scope_expansion_required",
@@ -416,19 +409,39 @@ class AgentExecution:
         if self.spec.output_format == "task_json":
             try:
                 parsed = self.repair.parse(content)
-                checks = (self.task.evidence_request or {}).get("checks", [])
+                # 完成依据实际观测，不依据建议参数是否逐字执行。
+                observed = any(
+                    e.kind == "tool_finished" and e.data["result"].get("ok") for e in self.events
+                )
+                source_unread = (
+                    self.spec.expert_id == "source_code"
+                    and not self.source_reads.read
+                    and any(
+                        e.kind == "tool_finished"
+                        and e.data.get("name", "").removeprefix("mcp_") == "ListCodeFiles"
+                        for e in self.events
+                    )
+                )
                 if (
                     self.spec.expert_id
-                    and checks
-                    and len(self.attempted_checks) < len(checks)
                     and parsed.task_completion == "completed"
+                    and (not observed or source_unread)
                 ):
-                    self.continuation = "还有尚未执行的checks，不能提交completed。执行剩余查询；确实无法执行时提交partial/blocked并说明缺口。"
-                    self.repair = ReceiptRepair()  # 格式已修好，回到可执行工具的调查阶段。
-                    self.record(
-                        "evidence_task_incomplete", attempted_checks=sorted(self.attempted_checks)
+                    reason = "尚无成功工具观测" if not observed else "仅有文件清单，未读取源码语句"
+                    parsed = parsed.model_copy(
+                        update={
+                            "task_completion": "partial",
+                            "hypothesis_status": "INCONCLUSIVE",
+                            "gaps": parsed.gaps
+                            + (
+                                [reason]
+                                if reason not in parsed.gaps and len(parsed.gaps) < 50
+                                else []
+                            ),
+                            "completion_limit": reason,
+                        }
                     )
-                    return {"next": "prepare"}
+                    self.record("receipt_completion_downgraded", reason=reason)
                 content = parsed.model_dump_json()
             except ValueError as exc:
                 details = self.repair.reject(content, exc)
@@ -437,6 +450,8 @@ class AgentExecution:
                     details=details,
                     repair_attempt=self.repair.attempts,
                 )
+                if self.repair.stalled:
+                    return self.finish(AgentState.FAILED, error="receipt_repair_stalled")
                 return {"next": "prepare"}
             self.record(
                 "receipt_validated",

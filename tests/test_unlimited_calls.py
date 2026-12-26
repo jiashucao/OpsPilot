@@ -31,7 +31,7 @@ def test_default_diagnosis_has_no_count_or_token_caps():
         assert getattr(config, field) is None
     assert AgentSpec(name="test", system_prompt="s").max_steps is None
     assert Settings(_env_file=None, llm_api_key="mock", llm_model="mock").llm_max_retries == 0
-    master = Master(BudgetedModel(AsyncMock(), Budget()), MockEnvironment(), None)
+    master = Master(BudgetedModel(AsyncMock(), Budget()), MockEnvironment(), None, feedback=True)
     assert master.budget_state()["model_calls_remaining"] is None
     assert master.budget_state()["tool_calls_remaining"] is None
 
@@ -114,7 +114,7 @@ async def test_master_cannot_reintroduce_step_cap_in_unlimited_mode():
             }
         )
     )
-    master = Master(BudgetedModel(client, Budget()), MockEnvironment(), None)
+    master = Master(BudgetedModel(client, Budget()), MockEnvironment(), None, feedback=True)
     result = await master.registry.execute(
         "spawn_agent",
         json.dumps(

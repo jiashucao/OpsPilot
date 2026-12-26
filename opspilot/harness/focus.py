@@ -5,28 +5,33 @@ import re
 
 class QueryFocus:
     def __init__(self, task):
-        self.task_text = f"{task.description}\n{task.hypothesis}\n{task.expectation}"
+        self.task_text = f"{task.description}\n{task.hypothesis}\n{task.expectation}\n{(task.evidence_request or {}).get('missing_evidence', '')}"
         self.anchor = None
+        self.declared = {
+            target
+            for check in (task.evidence_request or {}).get("checks", [])
+            for key, target in check.get("arguments", {}).items()
+            if key in {"service", "service_name", "app_name"} and isinstance(target, str)
+        }
 
     def target(self, arguments):
-        return arguments.get("service_name") or arguments.get("service")
+        return (
+            arguments.get("service_name") or arguments.get("service") or arguments.get("app_name")
+        )
 
     def allows(self, arguments):
         target = self.target(arguments)
-        if (
-            not isinstance(target, str)
-            or not target
-            or self.anchor is None
-            or target == self.anchor
-        ):
+        if not isinstance(target, str) or not target:
             return True
-        # 只认可Master任务显式指定的对象，不把全量资源表/依赖树当作扫描授权。
-        return (
+        mentioned = (
             re.search(
                 r"(?<![A-Za-z0-9_-])" + re.escape(target) + r"(?![A-Za-z0-9_-])", self.task_text
             )
             is not None
         )
+        if self.anchor is None:
+            return not self.declared or target in self.declared or mentioned
+        return target == self.anchor or target in self.declared or mentioned
 
     def observed(self, arguments):
         target = self.target(arguments)

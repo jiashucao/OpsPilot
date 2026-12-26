@@ -61,7 +61,7 @@ def prepare(root, destination):
     checked = DatasetSplits.model_validate(splits)
     membership = {case: split for split, items in checked.model_dump().items() for case in items}
     config = RunConfig(
-        mode="feedback",
+        mode="dynamic",
         max_agents=4,
         concurrency=2,
     )

@@ -97,7 +97,7 @@ async def test_actual_source_read_completes_placeholder_plan_and_audit_agrees():
                         "file_path": "lib/handler.go",
                     },
                 )
-            assert not tools
+            assert tools  # 目标内工具仍可用，不强制执行建议。
             assert self.step == 3  # 不允许额外修复/重读一轮。
             return response(receipt(text="SYNTHETIC_OBSERVED_CODE"))
 

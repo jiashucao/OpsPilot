@@ -12,7 +12,7 @@ from opspilot.harness.runtime import AgentRuntime
 from opspilot.harness.tools import Tool, ToolRegistry
 from opspilot.orchestration.investigation import EvidenceRequest
 from opspilot.orchestration.master import Empty, Master
-from opspilot.orchestration.service import DiagnosisService
+from opspilot.orchestration.service import DiagnosisService, RunConfig
 from opspilot.orchestration.state import project_state
 from tests.test_feedback import ReplanningModel
 
@@ -154,7 +154,7 @@ def test_reference_only_review_attaches_real_text_and_derives_execution_coverage
 
 
 async def test_raw_read_is_not_nested_json_and_repeated_read_is_idempotent():
-    master = Master(None, MockEnvironment(), None)
+    master = Master(None, MockEnvironment(), None, feedback=True)
     raw = 'line one\nlog("raw quoted string")\nline three'
     master.scheduler.observations["r"] = {
         "tool_calls": [{"tool": "GetSourceCode", "evidence_ref": "r:1:c", "text": raw}]
@@ -293,7 +293,7 @@ async def test_mock_corrects_quote_using_visible_error_then_submits_report(tmp_p
             return await super().chat(messages, tools)
 
     service = DiagnosisService(tmp_path / "recover.sqlite3")
-    row = await service.run(Recovering(), MockEnvironment())
+    row = await service.run(Recovering(), MockEnvironment(), RunConfig(mode="feedback"))
     assert row["status"] == "completed" and row["report"]
     events = service.events.session_events(row["id"])
     assert any(

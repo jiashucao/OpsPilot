@@ -3,6 +3,7 @@
 import json
 
 from opspilot.harness.agent import TaskResponse
+from opspilot.harness.receipt_json import decode_receipt
 
 
 class ReceiptRepair:
@@ -11,11 +12,13 @@ class ReceiptRepair:
         self.attempts = 0
         self.base = None
         self.fields = set()
+        self.previous_errors = None
+        self.stalled = False
 
     def parse(self, content):
         if self.context is not None and self.base is not None:
             try:
-                candidate = json.loads(content)
+                candidate = decode_receipt(content)
             except ValueError:
                 candidate = None
             if isinstance(candidate, dict):
@@ -25,13 +28,19 @@ class ReceiptRepair:
         return TaskResponse.from_answer(content)
 
     def reject(self, content, error):
-        details = [
-            {"field": ".".join(str(x) for x in item["loc"]), "type": item["type"]}
-            for item in error.errors(include_input=False)[:10]
-        ]
+        details = (
+            [
+                {"field": ".".join(str(x) for x in item["loc"]), "type": item["type"]}
+                for item in error.errors(include_input=False)[:10]
+            ]
+            if hasattr(error, "errors")
+            else [{"field": "", "type": "json_invalid"}]
+        )
+        self.stalled = self.attempts >= 2 and details == self.previous_errors
+        self.previous_errors = details
         if self.context is None:
             try:
-                original = json.loads(content)
+                original = decode_receipt(content)
             except ValueError:
                 original = None
             if isinstance(original, dict):

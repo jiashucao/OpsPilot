@@ -182,7 +182,7 @@ async def test_mock_end_to_end_stores_raw_and_canonical_report_and_strict_score(
     assert score["prediction"]["component"] == "CHECKOUT"
     assert score["joint_accuracy"] == 1 and score["strict"]["joint_accuracy"] == 0
     assert score["normalization"]["original_prediction_source"] == "accepted_report_events"
-    assert row["metrics"]["model_calls"] == 10  # 格式规范化本身不增加模型请求。
+    assert row["metrics"]["model_calls"] == 8  # 格式规范化本身不增加模型请求。
 
 
 @pytest.mark.parametrize("component,fault", [(None, None), ([], {}), ("", "")])

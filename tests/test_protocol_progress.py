@@ -198,7 +198,7 @@ def test_different_search_same_body_is_deduplicated_without_cross_run_pollution(
 async def test_duplicate_end_page_gates_read_until_actual_feedback():
     from types import SimpleNamespace
 
-    master = Master(None, MockEnvironment(), None)
+    master = Master(None, MockEnvironment(), None, feedback=True)
     master.scheduler.observations["r"] = {
         "tool_calls": [{"tool": "GetAlerts", "evidence_ref": "r:1:c", "text": "CPU=12"}]
     }
@@ -237,10 +237,13 @@ async def test_expert_executes_only_planned_target_then_receipts(failure):
             if self.step == 1:
                 return response(name="query", arguments={"service": "unrelated"})
             if self.step == 2:
-                assert any("outside_evidence_plan" in m.get("content", "") for m in messages)
+                assert any(
+                    "investigation_scope_expansion_required" in m.get("content", "")
+                    for m in messages
+                )
                 return response(name="query", arguments={"service": "checkout"})
-            assert tools is None
-            assert "计划查询已全部尝试" in messages[-1]["content"]
+            assert tools  # 查询计划不再裁掉专家工具。
+            assert "只回答这个缺口" in messages[-1]["content"]
             return response(receipt("partial" if failure else "completed"))
 
     runtime = AgentRuntime(Model(), registry)
@@ -303,4 +306,5 @@ async def test_premature_completed_expert_receipt_cannot_skip_checks(malformed_f
         ),
     )
     assert result.state == "completed"
-    assert any(e.kind == "evidence_task_incomplete" for e in result.events)
+    assert json.loads(result.answer)["task_completion"] == "partial"
+    assert any(e.kind == "receipt_completion_downgraded" for e in result.events)

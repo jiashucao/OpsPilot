@@ -83,9 +83,9 @@ class SourceReads:
                 index not in attempted
                 and check["tool"] == name
                 and isinstance(path, str)
-                and path.startswith("<")
-                and path.endswith(">")
                 and "ListCodeFiles" in path
+                and path
+                not in {file for app, file in self.files if app == arguments.get("app_name")}
                 and planned.get("app_name") == arguments.get("app_name")
                 and all(arguments.get(k) == v for k, v in planned.items() if k != "file_path")
             ):
