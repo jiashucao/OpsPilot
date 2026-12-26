@@ -940,3 +940,14 @@ CLI --timeout改默认不限，新增--worker-timeout/--request-timeout/--tool-t
 新增23项专项，最终411 passed（16.58秒），Ruff/check、138文件格式、git diff --check通过。验证所有模式无隐式deadline、SDK实际请求timeout扩展均None、旧配置覆盖、显式有限总超时仍生效、手动取消落库。初测nullable约束顺序不兼容None，已修；旧测试对象替身不支持Settings.model_copy，改为真正离线Settings验证覆盖，不改生产逻辑绕过校验。
 
 独立CLI Mock报告成功，总/Worker/工具时限null，10次Mock调用/150合成Token。results/baseline-v3-pilot10.sqlite3只读核对7条（4次总超时、6次子任务超时、0 running），SHA256前后一致。验收results/unlimited-timeout-checks-20261226/{SUMMARY.md,VALIDATION.json,history-audit.json,mock.json,pytest-final.txt}。未真实运行/恢复批次/训练，历史会话、评分、费用与超时配置未改动。源码/默认配置已变，旧批次按指纹隔离拒绝续接，未自动重跑失败；未提交推送。
+
+
+## 2026-12-26：复用上批成功案例，初始化当前版本续跑库
+
+用户要求新库保存最近10例中的成功案例并跳过，进一步明确允许复用旧600秒版本的2例，保留旧版本来源，其余8例用最新代码运行。最新不限时库只有1条取消，未当作成功；来源选results/baseline-v3-pilot10.sqlite3中最近每案例状态completed、正式报告存在且已保存联合评分=1的记录。
+
+新增scripts/seed_pilot10.py，必须新建不存在的目标，不覆盖源/目标；源只读且无running，核对同固定10例/模式/划分/描述、执行类型和原始源码provenance。默认拒绝不同版本，只有显式--allow-previous-version才接受。原sessions、agent_events、session_evaluations连同ID/时间/JSON逐行原样复制；单独pilot_reused_successes保留来源库哈希、原版本/配置、原会话ID、same_current_version_and_config=false及not_reexecuted标记。新manifest冻结当前源码/启动器/模型配置，尝试表写reused_success供既有启动器跳过。没有伪造新运行、重评分或改费用。
+
+run_pilot10.summary排除复用行及事件的当前版本报告/评分/Token计数，复用结果和历史Token单列；原默认无导入库行为不变。实际创建results/pilot10-current-with-successes.sqlite3：导入boutique/scheduling/150（0b54e1cbe4384a62bb95f0ab8378661a）、boutique/service/3（53b0d47c1d374d38a359bae0a48c8464），共2会话/1189事件/2评分；其余8例未启动，新发生Token=0。manifest与当前fingerprint、10例清单完全一致，完整性检查ok，源库SHA256不变且三张表逐行相同。
+
+新增6项合成专项：原始行/旧版本/费用统计分离、只跑剩余8例的Mock集成及再次全跳过、跨版本显式同意、拒绝覆盖、拒绝活动源、禁止Mock真实混合。全量417 passed（18.74秒），Ruff/check与140文件格式、git diff --check通过。验证结果results/pilot10-reuse-checks-20261226/{VALIDATION.json,seed-result.json,summary.json,pytest.txt}。未真实运行/训练、未自动续跑，历史数据不动，未提交推送。

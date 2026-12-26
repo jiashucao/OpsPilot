@@ -200,3 +200,14 @@ conda run --no-capture-output -n opspilot python -m scripts.run_pilot10 --real
 CLI `run` 与批量脚本新运行默认不设诊断总时限、子任务时限、模型请求时限或诊断工具时限。配置中的 `null`、CLI的 `0` / `none` 表示不限，正数仍表示秒。例如 `--timeout 1800 --worker-timeout 300 --request-timeout 180 --tool-timeout 120` 可显式恢复有限时限；不填就不限。CLI `run` 的请求时限以 `--request-timeout` 为准，默认覆盖旧 `.env` 中的 `LLM_TIMEOUT=60`，不会继续被旧60秒值截断。
 
 Ctrl+C/取消、并发规模、权限与用量记录保留。取消本地时限不能阻止中转站或上游自行返回超时/断连错误。旧数据库的超时结果和费用不改。源码与默认配置已变化，旧批次按版本隔离规则不能直接续接；请给后续新运行指定新数据库，不会自动重跑旧案例。
+
+
+### 复用此前成功的两例
+
+已初始化 `results/pilot10-current-with-successes.sqlite3`，复用旧批次的 `boutique/scheduling/150`、`boutique/service/3`（原报告、评分、完整事件与旧版本标记保留）。其余8例由当前不限时版本执行：
+
+```bash
+conda run --no-capture-output -n opspilot python -m scripts.run_pilot10 --real --db results/pilot10-current-with-successes.sqlite3
+```
+
+这两例是历史成功复用，并未在新版本重测。`--summary --db ...` 的新运行报告/评分/Token计数排除复用记录；复用结果与历史Token另列。后续使用同一命令会按已有尝试账本跳过已记录案例。初始化工具 `scripts.seed_pilot10` 只复制已完成且保存联合评分正确的记录，不调用模型，默认拒绝版本不同，需明确 `--allow-previous-version`；目标必须不存在，旧数据库不修改。

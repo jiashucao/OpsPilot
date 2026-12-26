@@ -14,6 +14,7 @@ from scripts import run_baseline_v2 as batch
 
 PROJECT = batch.PROJECT
 BATCH_ID = "protocol-fix-pilot10-v1"
+BATCH_METADATA = {"batch_id": BATCH_ID, "sampling": "原30例中的固定目的抽样，非随机代表性样本"}
 DEFAULT_DB = PROJECT / "results/baseline-v3-pilot10.sqlite3"
 MOCK_DB = PROJECT / "results/baseline-v3-pilot10-mock.sqlite3"
 # 原30例内固定选择，前6例为暂停的v2运行对象；不使用验证集/最终测试集。
@@ -95,7 +96,7 @@ def run(plan_path, db, *, execution, runner=None):
         execution=execution,
         runner=runner,
         case_ids=CASE_IDS,
-        metadata={"batch_id": BATCH_ID, "sampling": "原30例中的固定目的抽样，非随机代表性样本"},
+        metadata=BATCH_METADATA,
         fingerprint_provider=lambda: fingerprint(execution),
     )
 
@@ -105,8 +106,24 @@ def summary(db):
     require_own_database(db)
     if not db.exists():
         raise ValueError("结果库尚不存在")
-    rows = batch.recorded_sessions(db)
-    ids = [r["config"]["case_id"] for r in rows]
+    all_rows = batch.recorded_sessions(db)
+    ids = [r["config"]["case_id"] for r in all_rows]
+    with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as connection:
+        has_imports = connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='pilot_reused_successes'"
+        ).fetchone()
+        reused = (
+            [
+                json.loads(r[0])
+                for r in connection.execute(
+                    "SELECT payload FROM pilot_reused_successes ORDER BY case_id"
+                )
+            ]
+            if has_imports
+            else []
+        )
+    reused_ids = {r["source_session_id"] for r in reused}
+    rows = [r for r in all_rows if r["id"] not in reused_ids]
     scored = [r for r in rows if (r.get("evaluation") or {}).get("status") == "completed"]
     with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as connection:
         counters = Counter()
@@ -123,6 +140,8 @@ def summary(db):
         )
         for kind, raw in events:
             data = json.loads(raw)
+            if data.get("session_id") in reused_ids:
+                continue
             if kind != "tool_finished":
                 counters[kind] += 1
             elif data.get("name") == "read_observation":
@@ -135,7 +154,25 @@ def summary(db):
         "database": str(db),
         "planned": 10,
         "recorded_cases": len(set(ids)),
-        "recorded_sessions": len(rows),
+        "recorded_sessions": len(all_rows),
+        "current_version_sessions": len(rows),
+        "reused_success_count": len(reused),
+        "reused_successes": [
+            {
+                k: r[k]
+                for k in (
+                    "case_id",
+                    "source_session_id",
+                    "source_database",
+                    "same_current_version_and_config",
+                    "not_reexecuted",
+                )
+            }
+            for r in reused
+        ],
+        "reused_recorded_tokens": sum(
+            (r.get("metrics") or {}).get("tokens", 0) for r in all_rows if r["id"] in reused_ids
+        ),
         "attempted_cases": claimed,
         "attempts_without_session": claimed - len(set(ids)),
         "status_counts": dict(Counter(r["status"] for r in rows)),
@@ -151,7 +188,7 @@ def summary(db):
             (r.get("metrics") or {}).get("elapsed_seconds", 0) for r in rows
         ),
         **counters,
-        "note": "未运行/无会话/未评分分开列出；不缩小分母计算正确率。Mock不代表真实诊断效果。",
+        "note": "报告/评分/Token/协议计数只统计本批新运行；复用旧成功记录单列，不算最新版本重测或新增费用。未运行/无会话/未评分分开，不缩小分母。Mock不代表真实诊断效果。",
     }
 
 
