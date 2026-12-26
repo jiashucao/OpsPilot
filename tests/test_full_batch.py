@@ -28,7 +28,7 @@ def test_prepare_splits_cover_all_cases_and_lock_prior_development(tmp_path):
     assert plan["config"]["max_model_calls"] is None
     assert plan["config"]["max_tool_calls"] is None
     assert plan["config"]["max_steps"] is None
-    assert plan["config"]["timeout"] == 600
+    assert plan["config"]["timeout"] is None
 
 
 def test_holdout_not_ranked_and_flags_not_semantic_score():

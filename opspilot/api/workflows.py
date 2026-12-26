@@ -20,12 +20,13 @@ from opspilot.evolution.skills import SkillLoader
 from opspilot.harness.errors import model_error_details
 from opspilot.harness.llm.client import LLMClient
 from opspilot.harness.mock_model import MockModel
+from opspilot.harness.timeouts import TimeoutSeconds
 from opspilot.orchestration.service import Mode, RunConfig
 from opspilot.persistence.jobs import JobStore
 
 
 class ModelOptions(BaseModel):
-    timeout: float = Field(default=120, gt=0, le=3600)
+    timeout: TimeoutSeconds = None
     max_retries: int = Field(default=0, ge=0, le=10)
     max_output_tokens: int | None = Field(default=None, gt=0)
 

@@ -50,7 +50,7 @@ def offline_case(tmp_path, monkeypatch):
             calls.append("closed")
 
         def __init__(self, _settings):
-            pass
+            assert _settings.llm_timeout is None
 
         async def chat(self, messages, tools=None):
             assert "PRIVATE_QUERY_NOT_FOR_AGENT" not in str(messages)
@@ -71,7 +71,10 @@ def offline_case(tmp_path, monkeypatch):
 
     monkeypatch.setattr(cli, "CloudOpsEnvironment", Dataset)
     monkeypatch.setattr(cli, "LLMClient", OfflineClient)
-    monkeypatch.setattr(config, "Settings", lambda: object())
+    offline_settings = config.Settings(
+        _env_file=None, llm_api_key="mock-key", llm_model="mock-model", llm_timeout=60
+    )
+    monkeypatch.setattr(config, "Settings", lambda: offline_settings)
     monkeypatch.setattr(CloudOpsEvaluator, "_evaluate_process", no_process)
     db = tmp_path / "cli.sqlite3"
     args = cli.parser().parse_args(

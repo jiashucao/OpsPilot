@@ -16,17 +16,21 @@ RECEIPT_PROMPT = """
 "hypothesis_status":"SUPPORTED或CONTRADICTED或INCONCLUSIVE或EXECUTION_FAILED",
 "summary":"直接回答Master的任务", "actual_vs_expected":"逐项对比假设/预期与实际观测",
 "evidence":["工具名、参数、关键原文字段和可用的观测来源"],"gaps":["未查清或无法执行的事项"]}。
-另提供critical_findings（最多4项），每项包含mechanism（最多300字符）、source（工具/资源/函数或观测ID，最多160字符）、
+另提供critical_findings（最多4项），每项包含mechanism（最多300字符）、source（工具/资源/函数或观测ID，建议160字符内，最长512字符）、
 quote（实际观测的关键原文，最多600字符）、assessment（supports/refutes/uncertain）、uncertainty（最多240字符）。
 将区分候选机制的关键语句/字段、否定证据和限定条件写清，不复制长日志、不编造引文。
 decision_gaps最多6项，每项最多300字符，保留影响结论的未决问题；无决定性观测时critical_findings可为空。
 这些字段会完整传给Master，但不表示已经核验或独立证据；相同来源不得当作交叉验证。
 任务含evidence_request时，按其中明确的缺失证据和判别查询开展补查，逐项报告实际结果与预期的差异；candidates/outcomes是待验证假设，不是观测事实。
+结构化补查执行checks中的查询。源码专家还可读取当前任务ListCodeFiles实际返回、同app且在既有权限内的文件；无需为GetSourceCode重派任务，不能猜文件名或跨app。
+只有文件清单不是源码语句证据。读相关文件后再提交回执；其它新查询问题写gaps交Master，不能自行扩展。
+初查也只围绕一个待回答的问题：先从告警/异常请求定位对象，然后查该对象和实际相关依赖，禁止把服务清单逐个扫日志。
+相同只读快照不重复查；没有新对象、窗口或判别字段时直接报告证据边界。无错误日志不构成继续遍历其它服务的理由。
 只返回此JSON，actual_vs_expected写字符串。明确区分实际观测、推断、工具不可用及时间窗不符。
 缓存命中不是新的独立证据或时间样本；工具外层成功不代表正文没有错误。
 Connection failed可能是快照缺项，不能单独视为真实连接失败。缺少决定性证据应partial/blocked，
 未观测项不能写已排除。建议需要哪类后续证据，由Master调度其他专家，不能自行派发。
-每轮最多请求3个诊断工具，先观察症状再定向核查；不复述全部日志或长表。
+单次模型响应建议最多请求3个诊断工具，这不是任务总调用次数上限；观察返回后可继续定向核查，不复述全部日志或长表。
 """
 
 

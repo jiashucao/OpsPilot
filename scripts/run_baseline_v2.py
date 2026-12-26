@@ -168,7 +168,16 @@ def mock_case(case, db, _root, _lock_fd):
     return asyncio.run(execute())
 
 
-def run_batch(plan_path, db, *, execution, runner=None):
+def run_batch(
+    plan_path,
+    db,
+    *,
+    execution,
+    runner=None,
+    case_ids=None,
+    metadata=None,
+    fingerprint_provider=None,
+):
     plan_path, db = plan_path.resolve(), db.resolve()
     if db.is_relative_to(DEFAULT_PLAN.parent) or db in {
         plan_path,
@@ -180,7 +189,13 @@ def run_batch(plan_path, db, *, execution, runner=None):
         raise ValueError("Mock不能写入真实baseline-v2库，请使用独立Mock库")
     plan = load_plan(plan_path)
     cases = plan["cases"]
-    frozen = fingerprint()
+    if case_ids is not None:
+        by_id = {case["case_id"]: case for case in cases}
+        if not case_ids or len(set(case_ids)) != len(case_ids) or not set(case_ids) <= by_id.keys():
+            raise ValueError("子集必须来自原30例积累集，非空且不重复")
+        cases = [by_id[case_id] for case_id in case_ids]
+    current_fingerprint = fingerprint_provider or fingerprint
+    frozen = current_fingerprint()
     manifest = {
         "version": "baseline-v2-batch-v1",
         "execution": execution,
@@ -189,6 +204,7 @@ def run_batch(plan_path, db, *, execution, runner=None):
         "mode": "feedback",
         "split": "accumulation",
         "fingerprint": frozen,
+        **({"batch_metadata": metadata} if metadata is not None else {}),
     }
     db.parent.mkdir(parents=True, exist_ok=True)
     with db.with_suffix(db.suffix + ".lock").open("a") as lock:
@@ -200,7 +216,7 @@ def run_batch(plan_path, db, *, execution, runner=None):
         runner = runner or (real_case if execution == "real" else mock_case)
         started = skipped = failures = 0
         for index, case in enumerate(cases, 1):
-            if fingerprint() != frozen:
+            if current_fingerprint() != frozen:
                 raise ValueError("源码/依赖/Skill已变化，停止后续调用；请创建新批次")
             recorded = {row["config"]["case_id"] for row in recorded_sessions(db)}
             with closing(sqlite3.connect(db)) as connection:
@@ -209,12 +225,12 @@ def run_batch(plan_path, db, *, execution, runner=None):
                 ).fetchone()
             if case["case_id"] in recorded or claimed:
                 skipped += 1
-                print(f"[{index}/30] 跳过已记录/已尝试：{case['case_id']}", flush=True)
+                print(f"[{index}/{len(cases)}] 跳过已记录/已尝试：{case['case_id']}", flush=True)
                 continue
             # 先落盘预留，再启动子进程；即使在API调用后被强制杀进程，也不会自动重跑。
             attempt_state(db, case["case_id"], "reserved")
             started += 1
-            print(f"\n[{index}/30] 开始：{case['case_id']}", flush=True)
+            print(f"\n[{index}/{len(cases)}] 开始：{case['case_id']}", flush=True)
             try:
                 code = runner(case, db, Path(plan["root"]), lock.fileno())
             except KeyboardInterrupt:

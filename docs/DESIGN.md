@@ -56,7 +56,7 @@ flowchart TD
 - tools：按请求顺序执行白名单工具，追加观测；成功终结工具可以结束任务。
 - receipt：校验子任务结构化回执；无效回执回到模型修复，修复不重跑诊断工具，已有效字段及证据保持不变。
 
-图未配置节点重试、Checkpoint 或持久化恢复。默认不使用 LangGraph 的25次图步限制；显式设置的业务限额、600秒总超时、独立 Worker 超时和手动取消仍生效。服务重启不自动重新调用模型。
+图未配置节点重试、Checkpoint 或持久化恢复。默认不使用 LangGraph 的25次图步限制；显式设置的业务限额、可选总超时/独立 Worker 超时和手动取消仍生效；2026-12-26用户取消默认时间上限，新运行默认不限时。服务重启不自动重新调用模型。
 
 ## LangChain 接口与本地轨迹
 
@@ -165,3 +165,43 @@ review.gap_status与disposition对应：answered→evidence_sufficient、needs_f
 复核保存evidence_review及feedback_review_validated事件。前轮remaining_uncertainties默认继承为inherited_uncertainties，下一轮要去掉问题必须resolved_uncertainties逐项引用可用证据并说明理由；程序只验证引用/覆盖，不认证理由正确。已接受复核的引文与推断标签通过review_decisions进入保护台账，evidence_limits也免于二次裁剪；仍使用软窗口超出标志如实记账，不增加诊断调用/Token限额。
 
 最终报告由程序附加叶子反馈的evidence_limits（原问题、原因、仍未解决事项），无法验证/阻断不能靠最终模型省略而消失；CLI简要显示“证据边界”。已由后续反馈显式解决的历史父项不重复列为当前限制，原复核历史仍保留。自反馈关闭时不强制此协议，也不注入review_requirements；实际工具审计仍可记录。五专家、动态调度、静态Skill、评分与答案隔离保持不变。
+
+
+## 2026-12-25：真实v2暂停后的上下文交付修复
+
+新v2运行前5例均600秒超时无报告，第6例取消；6例从未调用finish_diagnosis。4例停在review、1例action、取消例execution。主要控制流回归是context.compact在有state时minimum_blocks=0，加上软目标失败后的mandatory只保留prefix，丢掉刚返回的工具轮次；状态摘要无法替代刚读取的原文。重复读又被already_read拒绝，导致复核和格式纠错空转。旧“保留状态、删除最近轮次”的测试预期本身有误，现已纠正。Mock固定动作脚本通过不能证明真实流程会收敛。
+
+修复后最新assistant及其所有并行tool消息始终逐字保留，连错误反馈也不能剪掉。优先归档旧轮次、压缩背景；系统/关键事实/最新轮次仍大于软目标时如实标soft_target_exceeded，不静默删除结果，不引入调用/Token硬限。opspilot/orchestration/state.py提供纯project_state：回执关键正文保留decision_evidence一份；agents、原文索引、审计预览、读取历史、复核引文均转引用。关键复核引文若已有正文则不重复，否则仅追加一份到canonical台账。读取历史仅发最近4条元数据，完整缓存保留在进程和原日志；前后状态不变，投影幂等。
+
+read_observation幂等地返回已读完整缓存，不再将重复读取当错误。工具原文以原始文本摘录返回，避免将JSON序列化字符串再次嵌到excerpt；原始调用/返回照常完整记录。缓存不计新独立样本。
+
+补查协议evidence-request-v2允许短标签outcomes且可省略，不再要求键与候选长句完全相等；候选去重、专家/工具权限和实际参数校验保留。复核evidence-review-v2允许citations只填evidence_ref，程序附对应原文；手写quote若不匹配仍拒绝，但错误直接提示省略quote而非再去读同一页。checks可省略，程序从真实调用推导覆盖；无匹配调用、无可用来源、partial/blocked不得被算证据足够。程序派生覆盖不认证语义因果，gap_status仍是Master声明。旧未决项可用确定性短ID解除；不认识的长文本解除请求不再阻断反馈，保留原缺口并记warning，不能错误清除。
+
+Master系统指引缩短，专家清单仅保留职责/可用权限，移除重复工具介绍。报告Schema仅在已有证据、任务结束且反馈完成时向模型开放，减少未就绪时发送全量分类目录；直接执行的终态权限校验仍保留。固定五专家、动态调度、自反馈、静态Skill、评测算法、600秒超时与原资源策略不变。
+
+离线脚本regress_paused_baseline_context.py重建暂停6会话的291次Master输入，恢复的回执必须同时在当时已完成且原工作视图可知；不读标准答案入上下文，不引入后续事实，不运行模型/工具。所有最新轮次逐字相同，关键证据保留；消息字符统计不是Token或效果估计。引用式迁移探针仅是历史参数兼容性检查，不能宣称模型自主修复或正确率提升。旧baseline-v2库原样保留，源码变化后不得续混；真实实验仍暂停，新实验需用户授权及新库。
+
+
+### 2026-12-25 单例复测后的协议推进与取证范围
+
+Master启用通用Runtime的terminal_required，普通stop文字不产生成功结果，按continuation_provider的当前阶段继续；成功终态工具才完成，失败/超时/取消仍明确记录。latest tool轮次及后续普通文字一起保护。读取原文改为增量交付（上一轮整页缓存返回规则被替代）：忽略limit变化识别区间重叠，同run同正文只交付一次，合法新页保留；重复末页触发review先复核、反馈成功再开读取的阶段门禁。
+
+Worker每轮看到缺口/执行进度。结构化checks既是查询计划也是执行边界，匹配Schema默认值，查完后回执，不自主扫描新目标；失败是尝试完成而不是证据充分。未查完不得completed，格式修复后仍可回到工具阶段。初查无checks时只对service/service_name参数设置首个服务+任务明确对象的范围，禁止资源表/观测背景隐式授权扫描；扩展交Master决定。固定五专家/权限/自反馈不变，无新增累计Token/调用限额，不修改静态Skill。
+
+验收仅最新单例离线回放与Mock：348测试通过，22次Master输入/42工具返回完整；39次读取中26次去正文、1次增量，最后普通文字退出改为继续。回放对旧动作的字符差异不是实际Token降幅；范围探针不构造缺失计划，不推断真实正确率。详见results/protocol-progress-checks-20261225/SUMMARY.md。历史库不变，旧基线不可续混。
+
+
+### 2026-12-26 用户确认的调度与取证恢复方案
+
+成功工具数据的入账不依赖任务最终状态：Scheduler统一终结路径按run/step/call幂等保留原文和引用，超时/取消/格式失败仍暴露partial_tool_evidence与实际发现文件，不将失败标成无观测。来源描述512字符上限避免161字符触发整份模型修复；原文不截改、其它约束仍在。
+
+默认取消总补查轮数/初始及单轮任务名额，按空闲并发槽位（默认3）派发；不要求凑数，结构化活动查询完全重叠时拒绝，部分共享通过静态缓存。显式配置数值限制仍可用于对照，规模8、总600秒和子任务独立90秒超时保持。无新证据是进展信号而非全局停止；停滞后阻止全已知静态查询，允许新目标/参数/工具和已发现未读文件。当前计划与权限仍实际验证，角色掩码只表示结构路径。
+
+源码任务允许结果依赖的GetSourceCode参数后绑定：只读取当前ListCodeFiles实际返回同app文件，在静态白名单内动态开放权限，拒绝越界/跨app/未列出路径。不是要求全量扫描，读取相关语句后回执；Master已明确提供实际文件的检查兼容。其它专业范围不放宽。所有派发/反馈/终态提交仍由Master负责。
+
+仅历史只读回归与Mock验收：361测试、6库13会话356条返回保留，超时8→11；三路并发和超时恢复报告通过。没有执行历史缺失查询/新诊断评分，不能据此宣称真实正确率/成本改善。详见results/scheduling-recovery-checks-20261226/SUMMARY.md。
+
+
+## 2026-12-26：时间上限可关闭，默认不限
+
+RunConfig.timeout/worker_timeout/tool_timeout、AgentSpec.tool_timeout和Settings.llm_timeout均支持None，0/none/off输入归一化为None；正有限秒数仍可配置。默认不设业务deadline；asyncio.timeout(None)保留取消传播。总时限与Worker时限取已配置有限值的最小值，均空时不自行补回90/600秒；Master收集回执工具也不补回隐式等待时限。工具超时传递到所有模式的实际专家，模型SDK/httpx请求明确使用timeout=None。CLI run的--request-timeout（默认None）覆盖旧LLM_TIMEOUT，避免旧.env值使“总时限取消”实际仍被60秒截断。持久化运行配置/模型provenance记录实际None，原批次不追改，不因取消时限添加Token/轮数上限。

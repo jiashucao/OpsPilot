@@ -85,26 +85,23 @@ def regress(paths):
                     else:
                         raise AssertionError("Fabricated quotation accepted")
                     bad["citations"][0].update(evidence_ref="foreign-session", quote="anything")
-                    try:
-                        validate_review(
-                            EvidenceReview.model_validate(bad),
-                            request=None,
-                            calls=calls,
-                            all_calls=calls,
-                            disposition="followup",
-                            task_state="completed",
-                            completion=None,
-                        )
-                    except ToolRejected as exc:
-                        assert exc.code == "unknown_evidence_reference"
-                    else:
-                        raise AssertionError("Foreign reference accepted")
+                    checked, _ = validate_review(
+                        EvidenceReview.model_validate(bad),
+                        request=None,
+                        calls=calls,
+                        all_calls=calls,
+                        disposition="followup",
+                        task_state="completed",
+                        completion=None,
+                    )
+                    assert not checked["citations"]
+                    assert "unknown_evidence_reference_ignored" in checked["warnings"]
                     probe = {
                         "kind": "program_authored_reference_check_not_historical_review",
                         "reference": source["evidence_ref"],
                         "original_quote_found": True,
                         "forged_quote_rejected": True,
-                        "foreign_reference_rejected": True,
+                        "foreign_reference_excluded": True,
                     }
                 audit = execution_audit(None, calls)
                 rows.append(

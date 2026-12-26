@@ -17,10 +17,10 @@ from opspilot.orchestration.service import RunConfig
 
 def test_default_diagnosis_has_no_count_or_token_caps():
     config = RunConfig()
-    assert config.timeout == 600
+    assert config.timeout is None
     from opspilot.cli import parser
 
-    assert parser().parse_args(["run"]).timeout == 600
+    assert parser().parse_args(["run"]).timeout is None
     for field in [
         "max_model_calls",
         "max_tool_calls",

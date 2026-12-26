@@ -29,7 +29,9 @@ def task():
 
 
 async def test_initial_two_and_one_followup_task_per_round():
-    s = scheduler(prefer_reuse=False, stop_without_new_evidence=False)
+    s = scheduler(
+        initial_agents=2, additions_per_round=1, prefer_reuse=False, stop_without_new_evidence=False
+    )
     try:
         s.spawn(spec("a"), task())
         s.spawn(spec("b"), task())
@@ -52,7 +54,7 @@ async def test_gap_and_reuse_enforced_without_spending_round_slots():
         await s.wait([])
         with pytest.raises(ToolRejected, match="evidence_gap_required"):
             s.assign("a", task())
-        with pytest.raises(ToolRejected, match="reuse_reason_required"):
+        with pytest.raises(ToolRejected, match="reuse_available_agent"):
             s.spawn(spec("b"), task(), evidence_gap="Need more")
         with pytest.raises(ToolRejected, match="reuse_available_agent"):
             s.spawn(spec("b"), task(), evidence_gap="Need more", reuse_reason="Prefer new role")
@@ -60,9 +62,22 @@ async def test_gap_and_reuse_enforced_without_spending_round_slots():
         s.assign("a", task(), evidence_gap="Inspect missing logs")
         assert s.round_index == 1
         await s.wait([])
-        assert s.convergence_reason() == "no_new_evidence"
-        with pytest.raises(ToolRejected, match="no_new_evidence"):
-            s.assign("a", task(), evidence_gap="Repeat")
+        assert not s.last_round_gained and s.convergence_reason() is None
+        repeated = AgentTask(
+            description="Repeat",
+            evidence_request={
+                "checks": [{"tool": "query_metrics", "arguments": {"service": "checkout"}}]
+            },
+        )
+        with pytest.raises(ToolRejected, match="repeated_evidence_plan"):
+            s.assign("a", repeated, evidence_gap="Repeat")
+        fresh = AgentTask(
+            description="New target",
+            evidence_request={
+                "checks": [{"tool": "query_logs", "arguments": {"service": "database"}}]
+            },
+        )
+        s.assign("a", fresh, evidence_gap="New target remains investigable")
     finally:
         await s.close()
 
@@ -239,7 +254,6 @@ async def test_report_phase_keeps_feedback_closure_and_hides_expansion():
         "wait_agents",
         "submit_feedback",
         "close_feedback",
-        "finish_diagnosis",
         "cancel_task",
         "terminate_agent",
     }

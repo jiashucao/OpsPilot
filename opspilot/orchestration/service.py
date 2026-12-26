@@ -14,6 +14,7 @@ from opspilot.harness.budget import Budget, BudgetedModel
 from opspilot.harness.evidence import decision_evidence
 from opspilot.harness.reports import original_report, report_json_text
 from opspilot.harness.runtime import AgentRuntime
+from opspilot.harness.timeouts import TimeoutSeconds, shorter_timeout
 from opspilot.orchestration.experts import EXPERT_POOL_VERSION, EXPERTS, expert_catalog
 from opspilot.orchestration.master import Master, report_schema
 from opspilot.orchestration.policy import DelegationPolicy
@@ -37,8 +38,9 @@ class RunConfig(BaseModel):
     max_tool_calls: int | None = Field(default=None, ge=1, le=1000)
     max_tokens: int | None = Field(default=None, ge=1)
     worker_max_tokens: int | None = Field(default=None, ge=1000, le=200000)
-    timeout: float = Field(default=600, gt=0, le=3600)
-    worker_timeout: float = Field(default=90, gt=0, le=3600)
+    timeout: TimeoutSeconds = None
+    worker_timeout: TimeoutSeconds = None
+    tool_timeout: TimeoutSeconds = None
     max_agents: int = Field(default=8, ge=1, le=30)
     concurrency: int = Field(default=3, ge=1, le=10)
     max_steps: int | None = Field(default=None, ge=1, le=100)
@@ -109,7 +111,8 @@ class DiagnosisService:
                         max_agents=config.max_agents,
                         concurrency=config.concurrency,
                         skill_loader=skills,
-                        worker_timeout=min(config.timeout, config.worker_timeout),
+                        worker_timeout=shorter_timeout(config.timeout, config.worker_timeout),
+                        tool_timeout=config.tool_timeout,
                         policy=config.delegation_policy,
                         reuse_observations=config.reuse_static_observations,
                         worker_max_tokens=config.worker_max_tokens,
@@ -154,6 +157,7 @@ class DiagnosisService:
                             + MECHANISM_GUIDANCE
                         ),
                         tools=registry.names(),
+                        tool_timeout=config.tool_timeout,
                         max_steps=config.max_steps,
                     )
                     if config.mode == Mode.FIXED:
@@ -163,7 +167,7 @@ class DiagnosisService:
                             scoped,
                             max_agents=config.max_agents,
                             concurrency=config.concurrency,
-                            timeout=config.timeout,
+                            timeout=shorter_timeout(config.timeout, config.worker_timeout),
                         )
                         try:
                             payload.update(
@@ -180,6 +184,7 @@ class DiagnosisService:
                                         registry.names(),
                                         max_steps=config.max_steps,
                                         max_tokens=config.worker_max_tokens,
+                                        tool_timeout=config.tool_timeout,
                                     ),
                                     AgentTask(
                                         description=environment.query, context=environment.context

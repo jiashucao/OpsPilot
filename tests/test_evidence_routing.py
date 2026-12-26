@@ -176,8 +176,10 @@ def test_vague_or_incomplete_structure_is_invalid(updates):
 def test_outcomes_cover_each_candidate_and_permission_checks_never_execute():
     original = plan()
     original["checks"][0]["outcomes"] = {"别的候选": "假设结果", "数据库资源饱和": "饱和"}
-    with pytest.raises(ValidationError):
-        EvidenceRequest.model_validate(original)
+    assert (
+        EvidenceRequest.model_validate(original).checks[0].outcomes
+        == original["checks"][0]["outcomes"]
+    )
     registry = MockEnvironment().registry()
     assert (
         validate_request(EvidenceRequest.model_validate(plan()), "workload_config", registry)

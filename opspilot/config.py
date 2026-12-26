@@ -1,6 +1,8 @@
 from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from opspilot.harness.timeouts import TimeoutSeconds
+
 
 class Settings(BaseSettings):
     """LLM 配置；密钥只在创建 SDK 客户端时解包。"""
@@ -9,7 +11,7 @@ class Settings(BaseSettings):
     llm_base_url: str | None = None
     llm_model: str = Field(min_length=1)
     llm_max_output_tokens: int | None = Field(default=None, gt=0)
-    llm_timeout: float = Field(default=60.0, gt=0)
+    llm_timeout: TimeoutSeconds = None
     llm_max_retries: int = Field(default=0, ge=0)
 
     model_config = SettingsConfigDict(

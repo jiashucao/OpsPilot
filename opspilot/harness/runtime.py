@@ -62,10 +62,14 @@ class AgentRuntime:
         context_provider=None,
         tools_provider=None,
         context_recent_blocks=1,
+        terminal_required=False,
+        continuation_provider=None,
     ):
         self.llm, self.tools, self.event_store = llm, tools, event_store
         self.context_provider, self.tools_provider = context_provider, tools_provider
         self.context_recent_blocks = context_recent_blocks
+        self.terminal_required = terminal_required
+        self.continuation_provider = continuation_provider
         self.events: list[AgentEvent] = []
         self.graph = AGENT_GRAPH
 

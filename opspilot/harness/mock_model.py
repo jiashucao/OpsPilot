@@ -46,12 +46,12 @@ def mock_evidence_review(messages, arguments):
     citations = [
         {
             "evidence_ref": c["evidence_ref"],
-            "quote": c["excerpt"][:300],
+            "quote": "",
             "claim": "合成脚本读取的实际工具返回，候选比较由测试脚本预设",
             "kind": "observation",
         }
         for c in sources[:12]
-        if c.get("excerpt")
+        if c.get("quality") not in {"unfinished", "failed"}
     ]
     refs = {c["evidence_ref"]: c for c in sources}
     checks = []
@@ -94,7 +94,7 @@ def mock_evidence_review(messages, arguments):
                 "evidence_refs": [citations[0]["evidence_ref"]],
                 "reason": "合成脚本的新查询提供原缺口观测；不代表真实模型语义评测",
             }
-            for u in target.get("prior_uncertainties", [])
+            for u in [item["uncertainty_id"] for item in target.get("prior_uncertainty_ids", [])]
         ]
         if gap == "answered" and citations
         else [],

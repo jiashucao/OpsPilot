@@ -11,6 +11,17 @@ def excerpt(value, limit=600):
     return text[:limit] + "\n[摘录已截断；完整内容可按 run_id 查询]"
 
 
+def latest_tool_round_start(messages):
+    last_tool = next(
+        (i for i in range(len(messages) - 1, -1, -1) if messages[i]["role"] == "tool"),
+        len(messages) - 1,
+    )
+    return next(
+        (i for i in range(last_tool, -1, -1) if messages[i]["role"] == "assistant"),
+        len(messages),
+    )
+
+
 def compact(messages, limit, *, state=None, recent_blocks=None):
     prefix, blocks = [], []
     for message in messages:
@@ -20,7 +31,13 @@ def compact(messages, limit, *, state=None, recent_blocks=None):
             blocks[-1].append(message)
         else:
             prefix.append(message)
-    kept = blocks.copy() if recent_blocks is None else blocks[-recent_blocks:]
+    # 普通文字续跑也不能挤掉上一轮工具结果。
+    protected = next(
+        (i for i in range(len(blocks) - 1, -1, -1) if any(m["role"] == "tool" for m in blocks[i])),
+        max(0, len(blocks) - 1),
+    )
+    minimum_blocks = len(blocks) - protected
+    kept = blocks.copy() if recent_blocks is None else blocks[-max(recent_blocks, minimum_blocks) :]
     if state is not None:
         # 工作状态属于观测数据，不能升级为系统指令。
         prefix = prefix + [
@@ -34,9 +51,7 @@ def compact(messages, limit, *, state=None, recent_blocks=None):
     def size():
         return len(json.dumps(prefix + [m for b in kept for m in b], ensure_ascii=False))
 
-    # 存在结构化工作状态时，优先保留状态；最近一整轮也可从工作窗口归档。
-    # 无状态快照的子Agent仍至少保留最近一轮，避免丢掉唯一观测。
-    minimum_blocks = 0 if state is not None else 1
+    # 工作状态不能替代刚发生的工具返回：最近完整一轮始终送达。
     while len(kept) > minimum_blocks and size() > limit:
         kept.pop(0)
     if size() > limit:
@@ -117,7 +132,10 @@ def _prepare_context(messages, limit, *, state=None, recent_blocks=None, run_id=
 
     for cap, width in [(512, 32), (192, 16), (96, 8)]:
         projected = deepcopy(messages)
-        for message in projected:
+        latest = latest_tool_round_start(projected)
+        for index, message in enumerate(projected):
+            if index >= latest:
+                continue  # 最新assistant及其全部并行tool返回逐字保留，不能剪掉原文或错误提示。
             if message["role"] != "system" and isinstance(message.get("content"), str):
                 try:
                     structured = json.loads(message["content"])
@@ -146,17 +164,11 @@ def _prepare_context(messages, limit, *, state=None, recent_blocks=None, run_id=
     else:
         # 系统提示或不可拆的tool_calls本身超过软目标：保留协议与任务继续调用。
         # 真正提供方上下文窗口错误仍由模型适配层记录，不冒充本地预算耗尽。
-        mandatory = projected
-        if state is not None:
-            mandatory = []
-            for message in projected:
-                if message["role"] == "assistant":
-                    break
-                mandatory.append(message)
-        context = compact(mandatory, 10**18, state=reduced_state, recent_blocks=1)
+        context = compact(projected, 10**18, state=reduced_state, recent_blocks=1)
 
     info = {
         "strategy": "structured_excerpt",
+        "latest_tool_round_preserved": True,
         "protected_state_keys": [
             key
             for key in (

@@ -9,6 +9,7 @@ from typing import Annotated, Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from opspilot.harness.llm.models import TokenUsage
+from opspilot.harness.timeouts import TimeoutSeconds
 
 
 class AgentSpec(BaseModel):
@@ -18,7 +19,7 @@ class AgentSpec(BaseModel):
     system_prompt: str = Field(min_length=1)
     tools: tuple[str, ...] = ()
     max_steps: int | None = Field(default=None, gt=0)
-    tool_timeout: float = Field(default=30, gt=0)
+    tool_timeout: TimeoutSeconds = None
     max_tokens: int | None = Field(default=None, gt=0)
     summarize_at_fraction: float | None = Field(default=None, gt=0, lt=1)
     max_context_chars: int = Field(default=80000, ge=4000)
@@ -38,7 +39,7 @@ class CriticalFinding(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
     mechanism: str = Field(min_length=1, max_length=300)
-    source: str = Field(min_length=1, max_length=160)
+    source: str = Field(min_length=1, max_length=512)
     quote: str = Field(min_length=1, max_length=600)
     assessment: Literal["supports", "refutes", "uncertain"]
     uncertainty: str = Field(max_length=240)

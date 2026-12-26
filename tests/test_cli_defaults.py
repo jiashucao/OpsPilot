@@ -44,7 +44,17 @@ async def test_case_and_query_select_default_dataset_and_real_client(
             environments.append((root, case_id, query))
             self.query = query
 
-    monkeypatch.setattr(config, "Settings", lambda: "offline-settings")
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(
+        config,
+        "Settings",
+        lambda: SimpleNamespace(
+            model_copy=lambda update: (
+                "offline-settings" if update == {"llm_timeout": None} else None
+            )
+        ),
+    )
     monkeypatch.setattr(cli, "LLMClient", OfflineClient)
     monkeypatch.setattr(cli, "CloudOpsEnvironment", Dataset)
     args = cli.parser().parse_args(
@@ -65,7 +75,7 @@ async def test_case_and_query_select_default_dataset_and_real_client(
         (str(cli.DEFAULT_BENCHMARK_ROOT), "boutique/admission/1", "Service unreachable")
     ]
     assert run["status"] == "completed" and run["config"]["mode"] == "feedback"
-    assert run["config"]["timeout"] == 600 and run["config"]["split"] == "demo"
+    assert run["config"]["timeout"] is None and run["config"]["split"] == "demo"
     assert run["config"]["case_id"] == "boutique/admission/1"
 
 

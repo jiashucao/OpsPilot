@@ -10,6 +10,7 @@ from opspilot.feedback.review import collect_calls, execution_audit
 from opspilot.harness.agent import AgentSpec, AgentTask, TaskResponse
 from opspilot.harness.context import excerpt
 from opspilot.harness.runtime import AgentRuntime
+from opspilot.harness.source_reads import SourceReads
 from opspilot.harness.tools import ToolRejected
 
 
@@ -26,7 +27,7 @@ class Worker:
 
 class Scheduler:
     def __init__(
-        self, model, registry, store, *, max_agents=8, concurrency=3, timeout=90, policy=None
+        self, model, registry, store, *, max_agents=8, concurrency=3, timeout=None, policy=None
     ):
         self.model, self.registry, self.store = model, registry, store
         self.policy = policy
@@ -36,12 +37,14 @@ class Scheduler:
         self.last_round_gained = True
         self.unique_evidence = set()
         self.max_agents, self.timeout = max_agents, timeout
+        self.concurrency = concurrency
         self.semaphore = asyncio.Semaphore(concurrency)
         self.workers: dict[str, Worker] = {}
         self.active = self.peak = self.created = 0
         self.evidence: list[dict] = []
         self.observations: dict[str, dict] = {}
         self.attempts: dict[str, dict] = {}
+        self._recorded_tool_calls = set()
 
     def spawn(self, spec, task, hypothesis="", expectation="", evidence_gap="", reuse_reason=""):
         if spec.name in self.workers or self.created >= self.max_agents:
@@ -53,6 +56,7 @@ class Scheduler:
             evidence_gap=evidence_gap,
             reuse_reason=reuse_reason,
             expert_id=spec.expert_id,
+            task=task,
         )
         worker = Worker(spec, task, hypothesis, expectation)
         self.workers[spec.name] = worker
@@ -73,15 +77,13 @@ class Scheduler:
             return "report_budget_reserve"
         if (
             self.round_closed
-            and self.policy.stop_without_new_evidence
-            and not self.last_round_gained
+            and self.policy.max_replanning_rounds is not None
+            and self.round_index >= self.policy.max_replanning_rounds
         ):
-            return "no_new_evidence"
-        if self.round_closed and self.round_index >= self.policy.max_replanning_rounds:
             return "replanning_limit"
         return None
 
-    def _admit(self, tools, *, new, evidence_gap="", reuse_reason="", expert_id=None):
+    def _admit(self, tools, *, new, evidence_gap="", reuse_reason="", expert_id=None, task=None):
         if not self.policy or not self.policy.enabled:
             return
         reason = self.convergence_reason()
@@ -90,13 +92,32 @@ class Scheduler:
         index = self.round_index + int(self.round_closed)
         count = 0 if self.round_closed else self.round_dispatches
         limit = self.policy.initial_agents if index == 0 else self.policy.additions_per_round
-        if count >= limit:
+        if limit is not None and count >= limit:
             raise ToolRejected("round_dispatch_limit", next_action="先 wait_agents 收集本轮结果")
+        if not self.available_slots():
+            raise ToolRejected(
+                "concurrency_slots_full", next_action="并发槽位已满，收集任务后再选择独立取证问题。"
+            )
+        if task is not None and self.overlaps_active_plan(task):
+            raise ToolRejected(
+                "overlapping_investigation",
+                next_action="这些查询正在执行，复用该任务的结果；新增任务需有独立的缺失证据。",
+            )
+        if (
+            self.round_closed
+            and not self.last_round_gained
+            and self.policy.stop_without_new_evidence
+            and self.registry.cache_enabled
+            and task is not None
+            and self.plan_already_observed(task)
+        ):
+            raise ToolRejected(
+                "repeated_evidence_plan",
+                next_action="该静态查询已成功返回；改查未取得的判别证据，或明确保留缺口收口。",
+            )
         if index > 0:
             if not evidence_gap.strip():
                 raise ToolRejected("evidence_gap_required", field="evidence_gap")
-            if new and not reuse_reason.strip():
-                raise ToolRejected("reuse_reason_required", field="reuse_reason")
             reusable = [
                 key
                 for key, w in self.workers.items()
@@ -187,29 +208,6 @@ class Scheduler:
                                     if event.kind == "tool_finished"
                                     and event.data["result"].get("ok")
                                 ][-6:]
-                        for event in result.events:
-                            if event.kind == "tool_finished" and event.data["result"].get("ok"):
-                                self.unique_evidence.add(
-                                    json.dumps(
-                                        {
-                                            "tool": event.data["name"],
-                                            "data": event.data["result"].get("data"),
-                                        },
-                                        sort_keys=True,
-                                        ensure_ascii=False,
-                                    )
-                                )
-                                self.evidence.append(
-                                    {
-                                        "agent_id": worker.spec.name,
-                                        "run_id": result.run_id,
-                                        **event.data,
-                                    }
-                                )
-                        self.observations[result.run_id] = {
-                            "result": worker.result,
-                            "evidence": [e for e in self.evidence if e["run_id"] == result.run_id],
-                        }
                     finally:
                         self.active -= 1
             except TimeoutError:
@@ -222,27 +220,144 @@ class Scheduler:
             finally:
                 if worker.result is not None:
                     if runtime is not None and runtime.events:
-                        run_id = runtime.events[0].run_id
-                        worker.result.setdefault("run_id", run_id)
-                        calls = collect_calls(run_id, runtime.events, self.registry)
-                        worker.result["evidence_audit"] = execution_audit(
-                            worker.task.evidence_request, calls
-                        )
-                        observation = self.observations.setdefault(
-                            run_id, {"result": worker.result, "evidence": []}
-                        )
-                        observation["tool_calls"] = calls
+                        self.record_observation(worker, runtime.events)
                     worker.result["attempt_id"] = attempt_id
                     self.attempts[attempt_id]["observation"] = deepcopy(worker.result)
 
         worker.future = asyncio.create_task(execute(), name=worker.spec.name)
+
+    def query_key(self, name, arguments):
+        schema = self.registry._tools[name].arguments
+        value = schema.model_validate(arguments).model_dump(mode="json")
+        return json.dumps({"tool": name, "arguments": value}, sort_keys=True, ensure_ascii=False)
+
+    def available_slots(self):
+        return max(
+            0,
+            self.concurrency
+            - sum(
+                getattr(w, "future", None) is not None and not w.future.done()
+                for w in self.workers.values()
+            ),
+        )
+
+    def plan_keys(self, task):
+        try:
+            return {
+                self.query_key(c["tool"], c.get("arguments", {}))
+                for c in (task.evidence_request or {}).get("checks", [])
+            }
+        except (ValueError, KeyError):
+            return set()
+
+    def overlaps_active_plan(self, task):
+        planned = self.plan_keys(task)
+        running = set().union(
+            *(
+                self.plan_keys(w.task)
+                for w in self.workers.values()
+                if w.future is not None and not w.future.done()
+            )
+        )
+        return bool(planned) and planned.issubset(running)
+
+    def plan_already_observed(self, task):
+        checks = (task.evidence_request or {}).get("checks", [])
+        if not checks:
+            return False  # 不能从未知计划推断环境已经无可查证据。
+        known = {e.get("query_key") for e in self.evidence}
+        try:
+            for check in checks:
+                if self.query_key(check["tool"], check.get("arguments", {})) not in known:
+                    return False
+                if check["tool"].removeprefix("mcp_") == "ListCodeFiles":
+                    app = check.get("arguments", {}).get("app_name")
+                    for observation in self.observations.values():
+                        for item in observation.get("pending_source_reads", []):
+                            if item["app_name"] == app and not any(
+                                self.query_key(
+                                    name, {"app_name": app, "file_path": item["file_path"]}
+                                )
+                                in known
+                                for name in self.registry.names()
+                                if name.removeprefix("mcp_") == "GetSourceCode"
+                            ):
+                                return False
+        except (ValueError, KeyError):
+            return False  # 参数错误交给正式校验，不误报没有新证据。
+        return True
+
+    def record_observation(self, worker, events):
+        """所有结束路径共用：先入账成功返回，再记录失败状态与尚未验证的缺口。"""
+        run_id = events[0].run_id
+        worker.result.setdefault("run_id", run_id)
+        calls = collect_calls(run_id, events, self.registry)
+        call_index = {c["evidence_ref"]: c for c in calls}
+        requests = {}
+        sources = SourceReads(worker.spec.expert_id == "source_code", worker.spec.tools)
+        for event in events:
+            data = event.data
+            key = (event.step, data.get("call_id"))
+            if event.kind == "tool_requested":
+                try:
+                    requests[key] = json.loads(data["arguments"])
+                except ValueError:
+                    requests[key] = {}
+            if event.kind != "tool_finished" or not data["result"].get("ok"):
+                continue
+            ref = f"{run_id}:{event.step}:{data['call_id']}"
+            args = requests.get(key, {})
+            sources.observe(data["name"], args, data["result"], ref)
+            identity = (run_id, *key)
+            if identity in self._recorded_tool_calls:
+                continue
+            self._recorded_tool_calls.add(identity)
+            self.unique_evidence.add(
+                json.dumps(
+                    {"tool": data["name"], "data": data["result"].get("data")},
+                    sort_keys=True,
+                    ensure_ascii=False,
+                )
+            )
+            self.evidence.append(
+                {
+                    "agent_id": worker.spec.name,
+                    "run_id": run_id,
+                    "evidence_ref": ref,
+                    "query_key": self.query_key(data["name"], args),
+                    **data,
+                }
+            )
+        evidence = [e for e in self.evidence if e["run_id"] == run_id]
+        if not worker.result.get("task_response"):
+            worker.result["partial_evidence"] = [
+                {
+                    "tool": e["name"],
+                    "evidence_ref": e["evidence_ref"],
+                    "excerpt": excerpt(e["result"].get("data"), 500),
+                    "quality": call_index[e["evidence_ref"]]["quality"],
+                }
+                for e in evidence[-6:]
+            ]
+        worker.result["pending_source_reads"] = sources.pending()
+        worker.result["evidence_audit"] = execution_audit(worker.task.evidence_request, calls)
+        self.observations[run_id] = {
+            "result": worker.result,
+            "evidence": evidence,
+            "tool_calls": calls,
+            "pending_source_reads": sources.pending(),
+        }
 
     def assign(self, agent_id, task, hypothesis="", expectation="", evidence_gap=""):
         worker = self.workers[agent_id]
         if not worker.future.done():
             raise ToolRejected("agent_busy", next_action="wait_agents")
         self._admit(
-            worker.spec.tools, new=False, evidence_gap=evidence_gap, expert_id=worker.spec.expert_id
+            worker.spec.tools,
+            new=False,
+            evidence_gap=evidence_gap,
+            expert_id=worker.spec.expert_id,
+            task=task,
         )
         worker.task, worker.hypothesis, worker.expectation = task, hypothesis, expectation
         worker.result = None

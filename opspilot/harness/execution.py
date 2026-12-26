@@ -11,8 +11,11 @@ from opspilot.harness.agent import AgentEvent, AgentResult, AgentState
 from opspilot.harness.budget import BudgetExceeded
 from opspilot.harness.context import prepare_context
 from opspilot.harness.errors import model_error_details
+from opspilot.harness.focus import QueryFocus
 from opspilot.harness.llm.models import LLMResponse, TokenUsage
 from opspilot.harness.receipts import ReceiptRepair
+from opspilot.harness.source_reads import SourceReads
+from opspilot.harness.text_calls import TextCallError, recover_text_calls
 
 
 class RunState(TypedDict, total=False):
@@ -36,6 +39,10 @@ class AgentExecution:
         self.path = []
         self.events, self.usage, self.usage_complete = [], TokenUsage(0, 0, 0), True
         self.repair = ReceiptRepair()
+        self.continuation = None
+        self.attempted_checks = set()
+        self.query_focus = QueryFocus(task)
+        self.source_reads = SourceReads(spec.expert_id == "source_code", spec.tools)
         self.messages = [{"role": "system", "content": spec.system_prompt}]
         if task.context:
             self.messages.append({"role": "user", "content": task.context})
@@ -120,6 +127,14 @@ class AgentExecution:
         )
         if not set(available).issubset(self.spec.tools):
             raise ValueError("Dynamic tool selection cannot grant new permissions")
+        # 结构化补查是有限的证据任务，不让专家在计划执行后继续扫描其它服务。
+        checks = (self.task.evidence_request or {}).get("checks", [])
+        if self.spec.expert_id and checks:
+            remaining_names = {
+                c["tool"] for i, c in enumerate(checks) if i not in self.attempted_checks
+            }
+            remaining_names.update(self.source_reads.available())
+            available = tuple(name for name in available if name in remaining_names)
         return {
             "available": available,
             "closing": closing,
@@ -147,6 +162,43 @@ class AgentExecution:
             )
             if compaction:
                 self.record("context_compacted", **compaction)
+            if self.continuation:
+                if self.runtime.continuation_provider:
+                    self.continuation = self.runtime.continuation_provider()
+                context.append({"role": "user", "content": self.continuation})
+            if self.spec.expert_id:
+                context.append(
+                    {
+                        "role": "user",
+                        "content": "本次取证进度（程序生成，不是故障结论）："
+                        + json.dumps(
+                            {
+                                "missing_evidence": (self.task.evidence_request or {}).get(
+                                    "missing_evidence",
+                                    self.task.expectation or self.task.description,
+                                ),
+                                "attempted_check_indices": sorted(self.attempted_checks),
+                                "initial_service_focus": self.query_focus.anchor,
+                                "pending_source_reads": self.source_reads.pending(),
+                                "remaining_checks": [
+                                    {"index": i, **check}
+                                    for i, check in enumerate(
+                                        (self.task.evidence_request or {}).get("checks", [])
+                                    )
+                                    if i not in self.attempted_checks
+                                ],
+                            },
+                            ensure_ascii=False,
+                        )
+                        + (
+                            "\n计划查询已全部尝试，请提交JSON回执；失败/缺快照记partial或blocked，不能声称已查清。"
+                            if self.task.evidence_request and not available
+                            else "\n已列出的源码文件可以在当前任务继续GetSourceCode，无需再次派发。文件描述不是语句证据，读取相关文件后再回执。"
+                            if self.source_reads.available()
+                            else "\n只回答这个缺口；先定位对象再查相关路径，不按服务清单扫日志，新问题交回Master。"
+                        ),
+                    }
+                )
             if closing:
                 context += [
                     {
@@ -154,9 +206,7 @@ class AgentExecution:
                         "content": "已进入本任务预算收敛阶段。不要再调用工具，按原任务要求简洁汇总已观测证据、支持/反驳与缺口。不要把未查询的数据当作已排除。",
                     }
                 ]
-        schemas = (
-            self.runtime.tools.schemas(available) if self.runtime.tools_provider else self.schemas
-        )
+        schemas = self.runtime.tools.schemas(available)
         self.record(
             "llm_requested",
             messages=context,
@@ -196,6 +246,27 @@ class AgentExecution:
             message=response.message.model_dump(mode="json", exclude_none=True),
         )
         message = response.message
+        if response.finish_reason in {"stop", "tool_calls"}:
+            try:
+                recovered = recover_text_calls(message, f"call_text_{self.run_id}_{self.step}")
+            except TextCallError as exc:
+                self.record("text_tool_calls_rejected", reason=str(exc))
+                if closing:
+                    return self.finish(AgentState.EXHAUSTED, error="summary_requested_tools")
+                self.continuation = "上次返回的是格式不完整的工具调用，不是任务回执。需要查询时用API原生tool_calls重发；不猜参数、不把调用意图当执行结果。"
+                self.messages.append({"role": "user", "content": self.continuation})
+                return {"next": "prepare"}
+            if recovered is not None:
+                self.record(
+                    "text_tool_calls_recovered",
+                    source="dsml_content",
+                    tool_names=[c.function.name for c in recovered.tool_calls],
+                    call_ids=[c.id for c in recovered.tool_calls],
+                )
+                message = recovered
+                response = LLMResponse(message, response.usage, "tool_calls")
+                if not available and not repairing and not closing:
+                    self.continuation = "当前没有可用查询。上次文本中的调用仍须权限/计划校验，不能算执行证据。不要重复构造查询；仅依据已有工具返回提交JSON回执，未执行的新问题保留在gaps，必要时标partial/blocked。"
         if not repairing or not message.tool_calls:
             self.messages.append(
                 message.model_dump(
@@ -224,14 +295,78 @@ class AgentExecution:
         for call in state["response"].message.tool_calls:
             name, arguments = call.function.name, call.function.arguments
             self.record("tool_requested", call_id=call.id, name=name, arguments=arguments)
-            result = await self.runtime.tools.execute(
-                name,
-                arguments,
-                state["available"],
-                self.spec.tool_timeout,
-                source={"run_id": self.run_id, "call_id": call.id},
+            matching = self.matching_checks(name, arguments)
+            checks = (self.task.evidence_request or {}).get("checks", [])
+            try:
+                actual_arguments = json.loads(arguments)
+            except ValueError:
+                actual_arguments = {}
+            if not isinstance(actual_arguments, dict):
+                actual_arguments = {}
+            source_read = self.source_reads.allows(name, actual_arguments)
+            deferred = self.source_reads.matching_deferred_check(
+                checks, self.attempted_checks, name, actual_arguments
             )
+            if matching:
+                deferred = set()
+            matching.update(deferred)
+            if (
+                self.source_reads.enabled
+                and name in self.source_reads.tools
+                and not source_read
+                and not matching
+            ):
+                result = {
+                    "ok": False,
+                    "error": "source_file_not_authorized",
+                    "next_action": "只读取当前任务实际列出的同app文件，或Master明确指定的文件；不猜路径、不跨app。",
+                }
+            elif self.spec.expert_id and checks and not matching and not source_read:
+                result = {
+                    "ok": False,
+                    "error": "outside_evidence_plan",
+                    "next_action": "只执行尚未尝试的checks及其参数；其它证据问题写入回执gaps，由Master调度。",
+                }
+            elif (
+                self.spec.expert_id and not checks and not self.query_focus.allows(actual_arguments)
+            ):
+                result = {
+                    "ok": False,
+                    "error": "investigation_scope_expansion_required",
+                    "current_service": self.query_focus.anchor,
+                    "next_action": "该服务未在Master任务中指定。停止按服务列表扫描；提交当前证据与缺口，由Master决定是否扩展。",
+                }
+            else:
+                result = await self.runtime.tools.execute(
+                    name,
+                    arguments,
+                    tuple(dict.fromkeys((*state["available"], *self.source_reads.available()))),
+                    self.spec.tool_timeout,
+                    source={"run_id": self.run_id, "call_id": call.id},
+                )
             self.record("tool_finished", call_id=call.id, name=name, result=result)
+            if self.spec.expert_id and result.get("ok"):
+                self.query_focus.observed(actual_arguments)
+                ref = f"{self.run_id}:{self.step}:{call.id}"
+                discovered = self.source_reads.observe(name, actual_arguments, result, ref)
+                if discovered:
+                    self.record("source_files_discovered", files=discovered)
+                if source_read:
+                    pair = (actual_arguments["app_name"], actual_arguments["file_path"])
+                    self.record(
+                        "source_read_authorized",
+                        evidence_ref=ref,
+                        listed_by=self.source_reads.files[pair],
+                        arguments=actual_arguments,
+                        bound_check_indices=sorted(deferred),
+                    )
+            if self.spec.expert_id and result.get("error") not in {
+                "tool_not_allowed",
+                "invalid_arguments",
+                "unknown_tool",
+                "outside_evidence_plan",
+            }:
+                self.attempted_checks.update(matching)
             self.messages.append(
                 {
                     "role": "tool",
@@ -245,15 +380,56 @@ class AgentExecution:
             return self.finish(AgentState.COMPLETED, answer=terminal)
         return {"next": "prepare", "messages": self.messages}
 
+    def matching_checks(self, name, arguments):
+        """用相同参数Schema展开默认值，避免省略默认值被误判为计划外查询。"""
+        if name not in self.runtime.tools.names():
+            return set()
+        schema = self.runtime.tools._tools[name].arguments
+        try:
+            actual = schema.model_validate_json(arguments).model_dump(mode="json")
+            return {
+                i
+                for i, check in enumerate((self.task.evidence_request or {}).get("checks", []))
+                if i not in self.attempted_checks
+                and name == check["tool"]
+                and actual
+                == schema.model_validate(check.get("arguments", {})).model_dump(mode="json")
+            }
+        except ValueError:
+            return set()
+
     async def receipt(self, state):
         self.enter("receipt")
         response = state["response"]
         content = response.message.content
+        if self.runtime.terminal_required and response.finish_reason == "stop":
+            # 原回答留在llm_responded中；没有执行终态工具就不能视为诊断完成。
+            self.continuation = (
+                self.runtime.continuation_provider()
+                if self.runtime.continuation_provider
+                else "尚未提交终态工具。普通文字不是完成凭据，请执行当前允许的协议动作。"
+            )
+            self.record("protocol_continuation_required", next_action=self.continuation)
+            return {"next": "prepare"}
         if response.finish_reason != "stop" or not content:
             return self.finish(AgentState.FAILED, error="empty_response")
         if self.spec.output_format == "task_json":
             try:
-                content = self.repair.parse(content).model_dump_json()
+                parsed = self.repair.parse(content)
+                checks = (self.task.evidence_request or {}).get("checks", [])
+                if (
+                    self.spec.expert_id
+                    and checks
+                    and len(self.attempted_checks) < len(checks)
+                    and parsed.task_completion == "completed"
+                ):
+                    self.continuation = "还有尚未执行的checks，不能提交completed。执行剩余查询；确实无法执行时提交partial/blocked并说明缺口。"
+                    self.repair = ReceiptRepair()  # 格式已修好，回到可执行工具的调查阶段。
+                    self.record(
+                        "evidence_task_incomplete", attempted_checks=sorted(self.attempted_checks)
+                    )
+                    return {"next": "prepare"}
+                content = parsed.model_dump_json()
             except ValueError as exc:
                 details = self.repair.reject(content, exc)
                 self.record(

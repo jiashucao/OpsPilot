@@ -252,7 +252,7 @@ async def test_json_worker_does_not_send_raw_text_to_master(tmp_path):
 
 
 def test_structured_state_survives_oversized_recent_turn():
-    from opspilot.harness.context import compact
+    from opspilot.harness.context import compact, prepare_context
 
     messages = [
         {"role": "system", "content": "rules"},
@@ -261,8 +261,8 @@ def test_structured_state_survives_oversized_recent_turn():
         {"role": "tool", "tool_call_id": "x", "content": "raw text" * 1000},
     ]
     state = {"task_response": {"hypothesis_status": "CONTRADICTED", "gaps": ["Check DNS"]}}
-    result = compact(messages, 1000, state=state, recent_blocks=1)
-    assert result is not None and "Check DNS" in str(result)
+    result, info = prepare_context(messages, 1000, state=state, recent_blocks=1)
+    assert info["soft_target_exceeded"] and "Check DNS" in str(result)
     assert "CONTRADICTED" in str(result)
-    assert not any(m["role"] in {"assistant", "tool"} for m in result)
+    assert next(m for m in result if m["role"] == "tool")["content"] == messages[-1]["content"]
     assert compact(messages, 1000) is None

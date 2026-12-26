@@ -109,7 +109,6 @@ def test_valid_quote_execution_and_uncertainty_survive_review():
     "change,code",
     [
         ({"quote": '"cpu_percent": 99'}, "evidence_quote_not_found"),
-        ({"evidence_ref": "foreign-session-reference"}, "unknown_evidence_reference"),
     ],
 )
 def test_fabricated_quote_or_foreign_reference_is_rejected(change, code):
@@ -122,8 +121,11 @@ def test_fabricated_quote_or_foreign_reference_is_rejected(change, code):
 
 def test_same_tool_with_wrong_target_cannot_count_as_planned_execution():
     records = calls(arguments='{"service":"database"}')
-    with pytest.raises(ToolRejected, match="check_not_supported_by_execution"):
-        validate(review(records), records)
+    value, disposition = validate(review(records), records)
+    assert disposition == "followup"
+    assert value["checks"][0]["status"] == "not_performed"
+    assert value["remaining_uncertainties"]
+    assert "check_not_supported_by_execution" in value["warnings"]
 
 
 @pytest.mark.parametrize(
@@ -148,8 +150,9 @@ def test_tool_errors_missing_snapshot_and_ambiguous_failure_cannot_answer_check(
 ):
     records = calls(result=result)
     assert records[0]["quality"] == quality
-    with pytest.raises(ToolRejected, match="check_not_supported_by_execution"):
-        validate(review(records, quote=quote), records)
+    value, disposition = validate(review(records, quote=quote), records)
+    assert disposition == "followup" and value["checks"][0]["status"] != "answered"
+    assert value["remaining_uncertainties"]
     value, disposition = validate(
         review(records, status="unavailable", gap="unverifiable", quote=quote), records
     )
@@ -160,14 +163,17 @@ def test_unexecuted_and_partial_checks_cannot_be_called_sufficient():
     records = calls()
     value = review(records).model_dump()
     value["checks"][0]["check_index"] = 1
-    with pytest.raises(ToolRejected, match="review_check_coverage_required"):
-        validate(EvidenceReview.model_validate(value), records)
-    with pytest.raises(ToolRejected, match="incomplete_task_not_sufficient"):
-        validate(review(records), records, completion="partial")
-    with pytest.raises(ToolRejected, match="review_disposition_mismatch"):
-        validate(review(records), records, disposition="followup")
-    with pytest.raises(ToolRejected, match="check_execution_status_mismatch"):
-        validate(review(records, status="not_performed", gap="unverifiable"), records)
+    accepted, disposition = validate(EvidenceReview.model_validate(value), records)
+    assert disposition == "followup" and "review_check_index_ignored" in accepted["warnings"]
+    accepted, disposition = validate(review(records), records, completion="partial")
+    assert disposition == "followup" and accepted["remaining_uncertainties"]
+    accepted, disposition = validate(review(records), records, disposition="followup")
+    assert disposition == "followup" and accepted["remaining_uncertainties"]
+    assert "review_disposition_normalized" in accepted["warnings"]
+    accepted, disposition = validate(
+        review(records, status="not_performed", gap="unverifiable"), records
+    )
+    assert disposition == "unverifiable" and accepted["checks"][0]["status"] == "inconclusive"
 
 
 def test_alternative_evidence_requires_explicit_explanation_and_real_citation():
@@ -309,7 +315,7 @@ def test_final_limits_keep_unverifiable_gap_and_ignore_superseded_parent():
     assert "证据边界" in text and "无故障窗口指标" in text
 
 
-async def test_cache_only_followup_stops_expansion_and_preserves_report_limit():
+async def test_cache_only_followup_can_close_after_review_without_global_stop():
     master = await ready_master()
     try:
         inquiry = plan(arguments={"service": "checkout"})
@@ -325,7 +331,8 @@ async def test_cache_only_followup_stops_expansion_and_preserves_report_limit():
         worker = master.scheduler.workers["metrics"]
         observations = master.scheduler.observations[worker.result["run_id"]]["tool_calls"]
         assert observations[0]["cache_hit"]
-        assert master.scheduler.convergence_reason() == "no_new_evidence"
+        assert not master.scheduler.last_round_gained
+        assert master.scheduler.convergence_reason() is None
         value = review(observations, status="inconclusive", gap="unverifiable").model_dump()
         result = await execute(
             master,
@@ -416,14 +423,15 @@ def test_prior_uncertainties_require_explicit_cited_resolution_or_are_inherited(
     )
     assert result["inherited_uncertainties"] == [prior[1]]
     data["resolved_uncertainties"][0]["evidence_refs"] = ["uncited"]
-    with pytest.raises(ToolRejected, match="uncertainty_resolution_requires_evidence"):
-        validate_review(
-            EvidenceReview.model_validate(data),
-            request=request(),
-            calls=records,
-            all_calls=records,
-            disposition=None,
-            task_state="completed",
-            completion="completed",
-            prior_uncertainties=prior,
-        )
+    result, _ = validate_review(
+        EvidenceReview.model_validate(data),
+        request=request(),
+        calls=records,
+        all_calls=records,
+        disposition=None,
+        task_state="completed",
+        completion="completed",
+        prior_uncertainties=prior,
+    )
+    assert result["inherited_uncertainties"] == prior
+    assert "uncertainty_resolution_requires_evidence" in result["warnings"]

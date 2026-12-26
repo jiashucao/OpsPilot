@@ -4,11 +4,12 @@ from typing import Annotated
 
 import jsonschema
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic_core import PydanticCustomError
 
 from opspilot.harness.tools import ToolRejected
 from opspilot.orchestration.experts import EXPERT_BY_ID, ExpertId
 
-EVIDENCE_REQUEST_VERSION = "evidence-request-v1"
+EVIDENCE_REQUEST_VERSION = "evidence-request-v2"
 ShortText = Annotated[str, Field(min_length=1, max_length=300)]
 
 
@@ -17,7 +18,11 @@ class EvidenceCheck(BaseModel):
     tool: str = Field(min_length=1, max_length=100)
     arguments: dict = Field(default_factory=dict, max_length=16)
     target: ShortText
-    outcomes: dict[str, ShortText] = Field(min_length=2, max_length=5)
+    outcomes: dict[str, ShortText] = Field(
+        default_factory=dict,
+        max_length=5,
+        description="可选短标签→预期观测，不需逐字复制候选文本；仅是预期，不是事实",
+    )
 
 
 class EvidenceRequest(BaseModel):
@@ -31,9 +36,7 @@ class EvidenceRequest(BaseModel):
     @model_validator(mode="after")
     def distinct_candidates(self):
         if len(set(self.candidates)) != len(self.candidates):
-            raise ValueError("Candidates must be distinct")
-        if any(set(check.outcomes) != set(self.candidates) for check in self.checks):
-            raise ValueError("Each check must explain the observation for every candidate")
+            raise PydanticCustomError("duplicate_candidates", "Candidates must be distinct")
         return self
 
 
@@ -82,8 +85,9 @@ def request_ledger(attempts):
 
 
 INVESTIGATION_GUIDANCE = """补查必须按缺失的判别证据制定evidence_request：missing_evidence、至少两个仍待区分的candidates、
-负责的expert_id、checks（实际已注册工具名、有效arguments、目标/时间窗target、各候选对应的预期outcomes）及if_unavailable。
+负责的expert_id、checks（实际工具名、有效arguments、目标/时间窗target，可选短标签outcomes）及if_unavailable。
 checks的outcomes仅是待验证预期，不能当作观测；工具可调用不代表快照一定有数据。
+source_code任务含ListCodeFiles时，专家可以在同一任务读取实际列出的同app文件；不需要预先猜路径或为GetSourceCode再消耗一轮派发。未知路径时只计划ListCodeFiles，把要读的机制写在target，不要在file_path里填占位文本。
 不确定参数时用inspect_diagnostic_tools按名称读取公开Schema，不发起诊断查询；不盲猜参数，不重复读取已知Schema。
 assign_task中的expert_id在evidence_request里必须与现有实例一致；跨专业用另一可用专家，不能改变已有实例权限。
 证据足够时可关闭反馈；工具无法提供判别证据时明确unverifiable/execution_blocked，不为了凑补查调用而发明工具。

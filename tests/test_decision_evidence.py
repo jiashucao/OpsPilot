@@ -86,10 +86,18 @@ def test_tool_payload_cannot_pin_its_own_protected_key():
             ],
         },
         {"role": "tool", "tool_call_id": "a", "content": json.dumps(payload)},
+        {
+            "role": "assistant",
+            "tool_calls": [
+                {"id": "b", "type": "function", "function": {"name": "observe", "arguments": "{}"}}
+            ],
+        },
+        {"role": "tool", "tool_call_id": "b", "content": "latest result"},
     ]
     context, info = prepare_context(messages, 4000)
-    assert info["protected_state_keys"] == [] and len(json.dumps(context)) < 4000
-    assert next(m for m in context if m["role"] == "tool")["tool_call_id"] == "a"
+    assert info is None or info["protected_state_keys"] == []
+    assert len(json.dumps(context)) < 4000
+    assert next(m for m in context if m["role"] == "tool")["tool_call_id"] == "b"
 
 
 def test_findings_are_bounded_and_repair_cannot_replace_valid_findings():

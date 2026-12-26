@@ -142,7 +142,7 @@ async def test_timeout_preserves_feedback_and_attempts_already_executed(tmp_path
     assert row["task_attempts"][0]["observation"]["state"] == "completed"
 
 
-async def test_observation_search_survives_history_compaction_and_identical_reads_rejected():
+async def test_observation_search_survives_compaction_and_repeat_returns_reference():
     master = Master(MockModel(), MockEnvironment(), None)
     master.scheduler.observations["r1"] = {
         "evidence": [{"name": "query_metrics", "result": {"data": "CPU=12\nconnections=20"}}]
@@ -152,9 +152,10 @@ async def test_observation_search_survives_history_compaction_and_identical_read
     assert first["ok"]
     state = master.working_state()
     assert state["observation_reads"][0]["query"] == "CPU"
-    assert "CPU=12" in state["observation_reads"][0]["excerpt"]
+    assert "excerpt" not in state["observation_reads"][0]
     again = await master.registry.execute("read_observation", args, master.registry.names(), 2)
-    assert not again["ok"] and again["error"] == "observation_already_read"
+    assert again["ok"] and again["data"]["read_cache_hit"]
+    assert again["data"]["excerpt"] == "" and again["data"]["already_delivered"]
     different = await master.registry.execute(
         "read_observation",
         json.dumps({"run_id": "r1", "query": "connections"}),
@@ -177,7 +178,10 @@ async def test_collected_round_hides_wait_and_convergence_requires_review_or_clo
     assert "wait_agents" in master.available_tools()
     await master.scheduler.wait([])
     assert "wait_agents" not in master.available_tools()
-    master.scheduler.round_index = master.scheduler.policy.max_replanning_rounds
+    master.scheduler.policy = master.scheduler.policy.model_copy(
+        update={"max_replanning_rounds": 2}
+    )
+    master.scheduler.round_index = 2
     names = set(master.available_tools())
     assert names == {"submit_feedback"}
     assert not ({"wait_agents", "read_observation", "spawn_agent", "assign_task"} & names)

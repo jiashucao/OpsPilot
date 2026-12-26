@@ -17,6 +17,7 @@ from opspilot.evaluation.session import evaluate_run
 from opspilot.harness.agent import AgentEvent
 from opspilot.harness.llm.client import LLMClient
 from opspilot.harness.mock_model import MockModel
+from opspilot.harness.timeouts import optional_timeout
 from opspilot.orchestration.policy import DelegationPolicy
 from opspilot.orchestration.service import DiagnosisService, Mode, RunConfig
 from opspilot.persistence.events import SQLiteEventStore
@@ -99,7 +100,30 @@ def parser():
         "--split", choices=["demo", "accumulation", "validation", "test"], default="demo"
     )
     run.add_argument("--max-model-calls", type=int, help="可选模型调用上限，默认不限")
-    run.add_argument("--timeout", type=float, default=600)
+    run.add_argument(
+        "--timeout",
+        type=optional_timeout,
+        default=None,
+        help="诊断总超时秒数，默认不限；0/none表示取消",
+    )
+    run.add_argument(
+        "--worker-timeout",
+        type=optional_timeout,
+        default=None,
+        help="每个子任务超时秒数，默认不限；0/none表示取消",
+    )
+    run.add_argument(
+        "--request-timeout",
+        type=optional_timeout,
+        default=None,
+        help="单次模型请求超时秒数，默认不限（覆盖LLM_TIMEOUT）；0/none表示取消",
+    )
+    run.add_argument(
+        "--tool-timeout",
+        type=optional_timeout,
+        default=None,
+        help="诊断工具调用超时秒数，默认不限；0/none表示取消",
+    )
     run.add_argument("--policy-file", help="委派策略 JSON 文件")
     run.add_argument("--no-static-cache", action="store_true", help="关闭静态观测复用，用于对照")
     commands.add_parser("sessions")
@@ -155,7 +179,10 @@ async def async_main(args, *, session_id=None, event_listener=None):
     if getattr(args, "real", False):
         from opspilot.config import Settings
 
-        async with LLMClient(Settings()) as model:
+        settings = Settings()
+        if args.command == "run":
+            settings = settings.model_copy(update={"llm_timeout": args.request_timeout})
+        async with LLMClient(settings) as model:
             return await execute(args, service, model, session_id=session_id)
     return await execute(args, service, MockModel(), session_id=session_id)
 
@@ -176,6 +203,8 @@ async def execute(args, service, model, *, session_id=None):
         split=args.split,
         max_model_calls=args.max_model_calls,
         timeout=args.timeout,
+        worker_timeout=getattr(args, "worker_timeout", None),
+        tool_timeout=getattr(args, "tool_timeout", None),
         delegation_policy=policy,
         reuse_static_observations=not args.no_static_cache,
     )

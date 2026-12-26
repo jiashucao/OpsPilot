@@ -821,3 +821,122 @@ Master.submit_feedback强制结构化review：真实引文、观测/推断、每
 新增10项测试覆盖无副作用dry-run、重复/错误划分清单、实际Mock30例含同版本既有记录接管、30例完成后续跑零调用、取消/失败跳过、中断无会话预留跳过、未生成会话启动失败停止、同库并行锁、版本变化拒绝、历史路径与Mock/真实库隔离、真实命令数组参数及继承锁（真实子进程在测试中拦截）。全量328 passed（12.21秒），专项10 passed（4.22秒），Ruff及119个Python文件格式检查、git diff --check通过。
 
 独立验收读取实际原计划：dry-run与原30例及顺序完全一致；--mock写results/baseline-v2-launcher-checks-20261224/mock-batch.sqlite3，30份completed且evaluation=not_applicable；第二次执行started=0/skipped=30。dry-run.json、mock-run.txt、mock-resume.txt及VALIDATION.json可复核。旧plan.json、旧30例runs.sqlite3与five-experts-baseline.sqlite3前后SHA256一致。真实baseline-v2.sqlite3未创建，无真实模型/API或真实实验启动，未提交推送。
+
+
+## 2026-12-25：修复真实v2的上下文丢失与协议纠错循环（不恢复真实实验）
+
+用户暂停后授权：保住最近工具返回、上下文去重、简化补查/复核，用现有6条日志离线回归和Mock，历史数据不动。只读审计确认5次diagnosis_timeout（各600秒）、1次cancelled，全部无报告且finish请求0；4例review、1例action、取消例execution。已知Token合计6,036,092，全部usage_complete=false；Master占已知用量88.2%。这不是5份报告分类都错，而是系统没推进到提交报告，失败评分与花费仍保留。
+
+根因：Master有state时允许最近整轮归档，兜底mandatory甚至丢所有assistant/tool；160次成功read后的请求没有tool消息。读取结果被截短状态替代，再读遭already_read拒绝且错误也可能丢失；长候选与outcomes键相等、手抄引文/未决项字面一致产生额外纠错。旧测试曾把删除最近轮次当正常预期，是验收方向错误，不能用过去Mock数量推断真实可运行性。
+
+修复：compact始终保留最新完整assistant/tool轮次，fallback不删除/剪裁该轮原文和错误；后台归档/结构压缩保留关键事实，溢出标记真实记录。不增加Token/调用限制。新增state.project_state纯投影：去掉agents回执副本、审计/原文/读取历史副本，引文在decision_evidence仅一份，其他用引用，读取历史发最近4条元数据。Master指引缩短，减少重复专家/工具描述，终态Schema只在可提交时开放。
+
+read_observation重复调用返回同一完整缓存，不再拒绝；真实工具摘录不再JSON字符串套JSON字符串。evidence-request-v2的outcomes可用短标签/可省略，保持候选去重、专家和工具权限/参数校验。evidence-review-v2可只提交evidence_ref，程序附真实原文；checks可由真实调用派生。假引用/错误目标/无可用返回/partial充分性等核心校验保留，并提供可执行的错误提示。未决项用短ID，无法识别的解除项只留warning并继承原问题，不再卡死反馈也不误清除。未修改Skill、评分、五专家/自反馈或Web。
+
+新增8项针对本次回归的测试：不可压缩背景与状态下保留最新并行工具/错误原文、投影单正文/幂等/原档不变、短标签计划、引用式复核及真实覆盖、原文无多层转义与重复读取幂等、内容驱动Mock在软溢出下读后提交（2次模型调用）、未知旧问题写法保留而不阻断、引文错误的可见提示后改用引用完成报告且无重复read。修正旧测试对丢最近轮次、重复读取必须报错、候选长文本键相等和未就绪报告Schema的错误预期。完整336 passed（10.90秒），专项8 passed（0.54秒），Ruff/check与格式、git diff --check通过。
+
+只读scripts/regress_paused_baseline_context.py：6会话、291次Master输入全部保留最新轮次，原160次成功读取后的返回全部送达；15份旧被拒计划原样结构兼容v2；4次引文错误和2次未决项错误，按已记录ref机械迁移为引用式提交后通过协议检查。探针不构造新模型输出、不重诊断/重评分。使用原系统提示作保守回放并只恢复当时已完成且已知的回执，消息字符11,301,117→9,100,104（-19.48%）；不等同真实Token降幅，更不代表能把旧5次失败改成成功。源库前后SHA256均c9e479822cdfe85c7f8340e921c3a4ebe83e7a35cefa5b23bc5404823b1551a3。
+
+结果results/context-repair-checks-20261225/offline-six-runs-protocol.json、CAUSES.md、VALIDATION.json。独立CLI Mock写新mock-fixed.sqlite3，session 50a528668c7744bdab84b9c841550423，10次Mock调用、completed并调用finish一次、not_applicable；mock-fixed.txt可检查。没有真实API、没有恢复原批次或重跑已尝试案例，没有改旧6条会话/费用/原评分；源码变化后旧v2不可续混，未来真实验证需要新批次与用户授权。未提交推送。
+
+
+## 2026-12-25：阻止Master普通文字退出、读取去重与专家证据范围
+
+用户授权继续修复最新真实单例暴露的三项问题，只离线/Mock，历史数据不动。原session2383b33182b345d280b775f7b84c368d在197.59秒以missing_structured_report退出：39次read，submit_feedback/finish均0，最后event494是普通文字复核。未自动恢复真实实验。
+
+通用AgentRuntime增加可选terminal_required和continuation_provider，只有Master启用；普通stop输出进入prepare，下一轮提示当前阶段/待审任务/允许动作，成功终态工具才完成。超时、取消和显式限额保留。context保留最近真实工具轮次及其后的普通文字，避免续跑时上一工具被挤掉。子任务/单Agent默认结束语义不变。
+
+新增incremental_read：按同查询交付区间（忽略limit变化）及同run精确原文去重，重复仅返回引用/进度提示；重叠页只发新增后缀，新页不挡。重复末页在review阶段暂时隐藏read，要求先submit_feedback，成功后重开。原文缓存和归档仍在，重复提示不视为新证据；不加累计资源上限。该规则替代上一轮“重复读取整页返回缓存”的行为。
+
+专家取证每轮附缺口、已尝试checks及剩余查询。结构化补查仅允许未尝试check的工具与参数，默认参数经相同Schema归一；查完（含失败）后移除查询Schema并回执，失败不等于充分，需保留partial/blocked。未执行完计划的completed被拒绝，修过格式的回执也能重新回调查。初查保留探索，用service/service_name锁定首个服务及Master描述/假设/预期明确的相关服务；资源表/观测上下文不能授权跨服务扫描，其它范围要交回Master。范围控制不认证首选目标/推断正确，也不解释所有非服务工具参数。五专家和自反馈保留，静态Skill未改。
+
+新增12项专项，最终全量348 passed（12.29秒），专项12 passed（0.44秒），Ruff及157个Python格式、git diff --check通过。全量首次因验收父目录未创建出现fixture错误，创建独立目录后重新完整通过，无业务结果被替换。
+
+scripts/regress_protocol_progress.py只读最新日志：22个Master输入、42条最近工具返回完整；39次读取中26次整段已交付、1次部分重叠，沿旧动作计算excerpt字符52178→19530，仅是交付对照，不是Token节省。event494的新协议结果prepare而非completed。旧初查25次服务扩展要求Master确认，不等于全是无效查询，也不补造旧日志不存在的checks。源单例与baseline-v2 SHA256和上次审计一致。
+
+新验收结果results/protocol-progress-checks-20261225/{offline-single-final.json,VALIDATION.json,SUMMARY.md}。独立mock-verified.sqlite3完成并成功finish一次，10次Mock调用、150合成Token，评分not_applicable，输出mock-verified.txt。无真实API、无新真实评分、无历史费用/会话覆盖；Mock通过不能推断真实收敛和Token降幅，未来真实验证仍须用户启动独立新批次。未提交推送。
+
+
+## 2026-12-25：成功单例后的状态副本与Schema重复载荷优化（历史记录，现已回退）
+
+用户授权仅优化交付、用最新成功日志离线回归/Mock，历史数据不动，不启动真实实验。源sessionfc63c6c4ad5541569b5d1e216de34603的event371曾同时携带共享状态38534字符、list_agents副本33089和等待回执7623，inspect共10次。
+
+list_agents改为身份/状态/错误及共享证据引用；wait_agents仅移除台账中已有的关键发现/缺口，未在台账的原brief比较/摘要/证据/额外字段仍交付；缺台账时保留brief，失败保留partial。原始回执/诊断返回不删不改。project_state跨来源相同引文保留一份正文，所有来源引用保留。
+
+新增每诊断独立SchemaCatalogue，完整定义SHA256版本化；inspect只给引用，当前规划正文在受保护diagnostic_schemas保留一份。成功派发/收集后归档活跃定义，review/report不发诊断Schema；再规划inspect可恢复，定义变更更新版本，不跨会话共享。schema_index只列缓存名称，避免每轮重复全指纹。实际可执行tools仍每轮完整携带，权限不变；仅去Schema节点展示title，参数名、描述、enum/default字面数据和验证约束不改，长Schema也不压坏。
+
+新增11项专项，最终全量359 passed（16.26秒），Ruff/check及160文件格式、git diff --check通过。专项包括Schema感知Mock查看/重复查看后自反馈提交，以及每轮真实tools载荷仍完整。
+
+scripts/regress_state_delivery.py只读最新日志：25次Master输入，31条最近工具返回按新接口完整交付，原文读取/错误不改；关键证据/计划/复核/限制保留，7组旧计划工具参数通过当时Schema校验。固定原系统提示与决策的消息JSON844306→808855、API Schema191397→167522，合计1035703→976377（-5.73%），单轮正文峰83353→46652（约-44%）；是字符对照，不是Token/费用预测或新诊断评分。
+
+结果results/state-schema-checks-20261225/offline-final-verified.json、SUMMARY.md、VALIDATION.json。独立mock-final.sqlite3会话91647535ab574fd5bd7652af1919d34e完成、finish成功一次、10次Mock调用/150合成Token、not_applicable，输出mock-final.txt。源成功库、前次失败库、baseline-v2 SHA256与审计记录一致。无真实API/实验、无历史会话/评分/费用修改，未提交推送；未来真实验证仍需新批次。
+
+
+## 2026-12-26：按用户要求回退到状态/Schema优化之前
+
+用户取消后续修复，明确回退到状态副本与工具Schema重复载荷优化之前，即原348测试版本。保留Master普通文字续跑、最近工具轮次保护、增量读取与专家查询范围；撤回SchemaCatalogue/引用式list_agents和wait_agents/Schema标题压缩，以及未完成的超时入账、源码派生读取与补查上限修改。未重置整个Git工作区，保留此前工作。
+
+源码指纹与优化前真实成功会话fc63c6c4ad5541569b5d1e216de34603完全一致：dd080f53b0ca8dbc274343049403a649cb91c10a9658875d50da29a49db5b647。全量348 passed（12.94秒），Ruff/check与格式、git diff --check通过；未运行真实实验。此为用户指定旧版本恢复，不宣称旧版本已修复审计发现的问题。
+
+回退前文件与撤回的新增文件保存在results/rollback-before-state-schema-20261226T075129Z，未删除；具体路径/哈希见MANIFEST.json。历史实验、离线审计报告及费用记录保留，6个来源数据库SHA256前后一致。未提交推送。
+
+
+## 2026-12-26：修复超时证据、按槽位派发与源码连续取证
+
+用户明确授权实施新方案，仅Mock/离线。以回退348版本为基线，未恢复状态/Schema载荷优化。正常/超时/取消/失败统一record_observation，成功原文/引用/实际参数幂等入账，失败不伪装完成；partial和未读文件进入保护台账，Agent索引去掉新增重复正文。来源描述允许512字符（仍建议160），最新161字符不触发模型格式修复，其它字段/证据校验不放宽。
+
+initial_agents、additions_per_round、max_replanning_rounds默认None，当前configs/delegation.json同步；按空闲并发槽（默认3）准入，独立问题可并行、槽满等待、释放可补派。结构化完全重叠的活动查询拒绝。原数值限制可显式设置，实例规模/600秒总超时/独立90秒子超时不变。无新增只提示进度，不全局封死；静态环境停滞后的全已知查询计划拒绝，新方向及实际列出未读文件可继续。优先复用保留，无可复用专家时不因空reuse_reason拒绝新专业。
+
+SourceReads在通用Runtime中只为source_code按实际ListCodeFiles派生既有GetSourceCode权限，同app/真实相对路径、不跨app/不猜路径、不扩工具白名单；同任务读相关文件，不要求另派任务/全量扫描。来源授权事件可追溯。五专家/自反馈/静态Skill和评测隔离保持。
+
+最终361 passed（13.24秒），新增专项13项；Ruff和160文件格式、git diff --check通过。初次全量发现partial在台账与Agent视图重复使旧4000字符测试超出，修重复而未提高测试阈值；服务级测试曾误期待CLI自动评分字段，改为明确未评分。
+
+离线脚本scripts/regress_scheduling_recovery.py只读6库13会话36子任务，356条成功返回原样保留；最新超时8→11且partial3，4次实际列文件后可继续读，同app/Schema校验保留。rollback源码与网络任务在新默认槽位同时准入，未执行缺失工具或重评分。旧事件/评分/费用及配置不追改，SHA256前后一致。
+
+结果results/scheduling-recovery-checks-20261226/offline-final.json、VALIDATION.json、SUMMARY.md。CLI Mock 1e56b5bc584b4998b39c50a2ff14ca2c报告完成且not_applicable；服务级恢复Mock 523b2ce062444090bcdac19c5992e9f6先超时保留证据、再复用读源码、自反馈后完成报告，未评分。模拟取消请求使usage_complete=false，如实保留。未真实调用/训练/启动批量，无正确率或Token收益推断，未来真实验证用户用新批次启动；未提交推送。
+
+
+## 2026-12-26：修复源码依赖绑定及复核协议反复退回
+
+用户授权仅Mock/最新日志离线。保留此前修改与五专家/动态调度/自反馈/静态Skill；未恢复已回退的状态/Schema缓存优化。SourceReads将实际列出且有权限的同app文件读取与旧计划中ListCodeFiles依赖路径一对一绑定，执行attempted_checks和复核check_coverage共用规则，source_read_authorized保存bound_check_indices。绑定仅代表执行尝试，不证明target语义或故障因果；其它参数、显式路径、跨app/不安全/未列路径边界保留。新计划引导只列文件后同任务读取，不填虚构路径。
+
+复核升级evidence-review-v3，checks默认可省略，程序补实际执行覆盖/引用；显式逐项引用无需在citations再抄，已执行检查的错配引用可补真实来源。未执行/不可用/任务失败/未知引用等不再整次反复退回，保守降needs_followup并保留具体缺口；未知引用排除，不能当证据；缺失status默认inconclusive，不能升级充分。显式followup不被自动关闭。无效问题解除只警告且继承原问题；伪造原文仍拒绝。Master收到规范化gap_status、warnings、remaining_uncertainties和下一动作提示，原请求事件及规范化反馈均留痕。
+
+全量368 passed（14.10秒）；新增8项专项、更新原拒绝测试以验证缺口/引用仍受保护。独立CLI Mock完成报告，10次Mock模型调用/150合成Token，not_applicable；专项验证源码同任务完成及反馈一次入账后可显式关闭无法验证缺口。Ruff/check与131文件格式、git diff --check通过。
+
+scripts/regress_protocol_binding.py只读会话1a91d816f489452586ac83ff2308dbc7：首次源码任务重放3条已返回工具结果，三个检查均入执行账本，首个格式有效的历史回执可完成，无额外重读；35次反馈按当时独立证据/规划快照回归，原27次失败的新协议快照均可安全入账，证据不足保留待补查，不拼接成新的成功轨迹。另执行引文/来源完整性离线回归。源数据库SHA256前后一致，未重评分/改费用，未调用真实工具/模型或恢复批次。结果results/protocol-binding-checks-20261226/SUMMARY.md、offline-verified.json、integrity-final.json、VALIDATION.json。未宣称Token降幅或真实正确率改善；未提交推送。
+
+
+## 2026-12-26：执行期重复读取与DSML文本调用协议修复
+
+用户授权仅用最新日志离线/Mock，历史数据不动，不真实运行。保留已有修改、五专家、动态调度、自反馈及静态Skill。read_projection在已有观测上对重复分页自动前进至未读页，保留原文/引用及requested/actual offset；无剩余内容时执行/复核阶段均暂停read_observation，同批排队调用也不能绕过。新收集run或反馈成功释放；重复等同一run不算新进度。不新增Token/轮数等资源上限。
+
+新增harness/text_calls.py，Runtime先识别顶层DSML calls/invoke/parameter，恢复原生调用结构后走原权限/计划/参数/超时/缓存/计量。原始llm_responded留存，新增恢复/拒绝事件，实际参数结果走常规工具事件；不解析工具返回/JSON回执/代码围栏引用，不重复恢复已有原生调用。畸形调用要求重发原生tool_calls，不送回执修复；修复阶段工具仍禁止执行；无可用查询提示用实际观测提交JSON，未执行问题保留gaps/partial/blocked。
+
+全量381 passed（14.12秒），新增13项专项；Ruff/check与134文件格式、git diff --check通过。独立CLI Mock会话64cf7c7e9a2a4f1bb379ea5e36973f91完成报告，10次Mock调用/150合成Token，not_applicable。
+
+scripts/regress_execution_protocols.py只读最新会话e8b1ddd76a58431d8312656506f2f14d。固定59次旧读取动作：35次旧重复返回；新交付9次自动向未读页推进，32次旧动作在停读阶段受限（含8次旧轨迹原本会交付新内容，需在收集/反馈后再读取，不能算32次无用调用）。4段DSML（事件79/83/347/991）路由到工具校验而非回执修复；7个请求均按原计划范围拒绝，当时真实available_tools均为空，没有补执行或伪造执行证据。只回放已有响应和公开Schema，不调用模型/诊断处理器，不模拟新决策、不重评分。源库SHA256前后一致，费用和历史记录保留。
+
+验收results/execution-protocol-checks-20261226/{SUMMARY.md,VALIDATION.json,offline-final.json,mock-final.json}。无真实实验/RL/历史批次启动，无实际Token收益或正确率改善声明，未提交推送。
+
+
+## 2026-12-26：固定10例新批次启动器
+
+用户要求封装扩大验证脚本，真实实验由用户启动。新增scripts/run_pilot10.py，默认真实库results/baseline-v3-pilot10.sqlite3、Mock库独立，显式--real/--mock/--dry-run/--summary四选一。固定原30例积累集中的10例：原失败/取消前6例，加boutique/admission/54、runtime/26、infrastructure/23、trainticket/performance/42，共8目录类别/两个系统；非随机目的抽样，不用于估计全体准确率。读取旧计划核对query/split及不与validation/test重叠，不读取标准答案来选样本。
+
+复用run_baseline_v2.run_batch，仅增加可选子集、批次元数据、指纹提供器和动态进度总数，原30例默认接口保留。串行同解释器子进程，保留当前单例600秒及自动评分；锁/预留先落盘，中断续跑跳过所有已记录或已尝试案例，失败/超时/取消/无会话预留不自动重试。新启动器只接管有本轮batch_id的库，拒绝历史库、真实与Mock混用；源码/依赖/Skill/启动器及白名单模型配置写入manifest并逐例重检，变化要求新库。模型密钥/完整URL/Settings异常值不记录。
+
+结束后自动只读汇总报告数、保存的组件/类型/联合评分、Token完整性、总耗时、读取/DSML/回执修复计数；未运行/无会话/未评分分开，不缩小分母报准确率。--summary可单独查看已有本批次库，不启动诊断。README已补启动与续跑说明。
+
+最终389 passed（15.45秒），新增8项启动器专项，包括10例Mock全部完成与再次启动全跳过、预留中断与失败保留、配置变化拒绝、历史库哈希保全、划分隔离。首次测试发现无agent_events的预留/失败库不能汇总，补齐空表处理后通过。Ruff/check、136文件格式与git diff --check通过。独立10例Mock全部生成报告、共1500合成Token、全部not_applicable；同命令再执行started=0/skipped=10，无重复会话。结果results/pilot10-launcher-checks-20261226/{VALIDATION.json,mock-summary.json,pytest-final.txt,resume-final.txt}。最新真实库c2a125...SHA256未变；未启动真实实验、未训练RL、历史数据/费用/评分未修改，未提交推送。
+
+
+## 2026-12-26：用户取消默认时间上限
+
+本次明确授权替代旧600秒总超时及独立90秒Worker默认；未改变五专家/动态调度/自反馈/静态Skill。新增harness/timeouts.py统一TimeoutSeconds解析，None/0/none/off表示不限、正有限数表示秒；拒绝负数/NaN/无穷/bool。RunConfig.timeout/worker_timeout/tool_timeout、AgentSpec.tool_timeout、Settings.llm_timeout默认None。总与Worker时限仅对已配置有限值取最小值；Master等待控制工具兼容None，不补回+5或其它隐式值；单/固定/动态/反馈四模式均传递工具时限。API ModelOptions请求超时默认None，显式有限值仍保留。
+
+CLI --timeout改默认不限，新增--worker-timeout/--request-timeout/--tool-timeout；run请求超时以CLI为准，默认显式覆盖旧.env LLM_TIMEOUT=60，避免只取消总时限却继续被SDK60秒截断。未读取或修改实际.env；更新.env.example为0，README/DESIGN记录当前行为。pilot10指纹记录实际CLI请求时限None。SDK/httpx明确None、asyncio.timeout(None)不产生本地deadline；并发权限、手动取消、用量完整性仍在，未添加Token/步数限额。上游服务自行超时/断连仍会作为错误处理。
+
+新增23项专项，最终411 passed（16.58秒），Ruff/check、138文件格式、git diff --check通过。验证所有模式无隐式deadline、SDK实际请求timeout扩展均None、旧配置覆盖、显式有限总超时仍生效、手动取消落库。初测nullable约束顺序不兼容None，已修；旧测试对象替身不支持Settings.model_copy，改为真正离线Settings验证覆盖，不改生产逻辑绕过校验。
+
+独立CLI Mock报告成功，总/Worker/工具时限null，10次Mock调用/150合成Token。results/baseline-v3-pilot10.sqlite3只读核对7条（4次总超时、6次子任务超时、0 running），SHA256前后一致。验收results/unlimited-timeout-checks-20261226/{SUMMARY.md,VALIDATION.json,history-audit.json,mock.json,pytest-final.txt}。未真实运行/恢复批次/训练，历史会话、评分、费用与超时配置未改动。源码/默认配置已变，旧批次按指纹隔离拒绝续接，未自动重跑失败；未提交推送。

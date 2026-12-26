@@ -80,7 +80,7 @@ class ToolRegistry:
         name: str,
         arguments: str,
         allowed: tuple[str, ...],
-        timeout: float,
+        timeout: float | None,
         source: dict | None = None,
     ) -> dict:
         if self.budget is not None:

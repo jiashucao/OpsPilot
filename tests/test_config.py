@@ -7,7 +7,6 @@ from opspilot.config import Settings
 @pytest.mark.parametrize(
     "override",
     [
-        {"llm_timeout": 0},
         {"llm_timeout": -1},
         {"llm_max_retries": -1},
         {"llm_model": " "},

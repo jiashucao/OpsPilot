@@ -6,17 +6,22 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from opspilot.harness.source_reads import SourceReads
 from opspilot.harness.tools import ToolRejected
 
-REVIEW_VERSION = "evidence-review-v1"
+REVIEW_VERSION = "evidence-review-v3"
 
 
 class Citation(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     evidence_ref: str = Field(min_length=1, max_length=200)
-    quote: str = Field(min_length=1, max_length=500)
-    claim: str = Field(min_length=1, max_length=400)
-    kind: Literal["observation", "inference"]
+    quote: str = Field(
+        default="",
+        max_length=500,
+        description="可省略，程序按evidence_ref附原文；无需手抄或复制JSON转义文本",
+    )
+    claim: str = Field(default="", max_length=400)
+    kind: Literal["observation", "inference"] = "inference"
 
 
 class CheckReview(BaseModel):
@@ -24,14 +29,18 @@ class CheckReview(BaseModel):
     check_index: int = Field(ge=0)
     status: Literal[
         "answered", "answered_alternative", "inconclusive", "unavailable", "not_performed"
-    ]
+    ] = Field(default="inconclusive", description="可省略；执行覆盖由程序核对，不必重复填写")
     evidence_refs: list[str] = Field(default_factory=list, max_length=8)
     reason: str = Field(min_length=1, max_length=500)
 
 
 class UncertaintyResolution(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
-    uncertainty: str = Field(min_length=1, max_length=400)
+    uncertainty: str = Field(
+        min_length=1,
+        max_length=400,
+        description="prior_uncertainty_ids中的短ID；兼容旧问题原文，不要求手抄长文本",
+    )
     evidence_refs: list[str] = Field(min_length=1, max_length=8)
     reason: str = Field(min_length=1, max_length=400)
 
@@ -154,6 +163,29 @@ def matches(check, call):
     )
 
 
+def check_coverage(request, calls):
+    """与执行端共用派生读取绑定；只记执行覆盖，不从文件名推断故障。"""
+    checks = (request or {}).get("checks", [])
+    reader = SourceReads(True, tuple(dict.fromkeys(c["tool"] for c in calls)))
+    covered, result = set(), {i: [] for i in range(len(checks))}
+    for call in calls:
+        exact = {i for i, check in enumerate(checks) if matches(check, call)}
+        deferred = reader.matching_deferred_check(checks, covered, call["tool"], call["arguments"])
+        # 已知的精确计划优先，不让一条读取额外消耗一个待绑定检查。
+        indices = exact or deferred
+        for index in indices:
+            result[index].append(call)
+        if call["quality"] not in {"failed", "unfinished", "unsupported"}:
+            covered.update(indices)
+            reader.observe(
+                call["tool"],
+                call["arguments"],
+                {"ok": True, "data": call["text"]},
+                call["evidence_ref"],
+            )
+    return result
+
+
 def source_limits(call):
     limits = []
     if call["tool"].removeprefix("mcp_") == "CheckServiceConnectivity":
@@ -168,12 +200,13 @@ def source_limits(call):
 
 
 def execution_audit(request, calls):
+    coverage = check_coverage(request, calls)
     return {
         "version": REVIEW_VERSION,
         "checks": [
             {
                 "check_index": i,
-                "matched_refs": [c["evidence_ref"] for c in calls if matches(check, c)],
+                "matched_refs": [c["evidence_ref"] for c in coverage[i]],
             }
             for i, check in enumerate((request or {}).get("checks", []))
         ],
@@ -230,6 +263,10 @@ def uncertainties(value):
     )
 
 
+def uncertainty_id(text):
+    return "u_" + hashlib.sha256(text.encode()).hexdigest()[:12]
+
+
 def review_decisions(history):
     decisions = []
     for item in history:
@@ -267,45 +304,106 @@ def validate_review(
             next_action="按review_requirements引用实际原文、逐项核对检查和候选，再提交反馈",
         )
     lookup = {c["evidence_ref"]: c for c in all_calls}
-    cited = set()
-    for citation in review.citations:
-        call = lookup.get(citation.evidence_ref)
-        if call is None:
-            raise ToolRejected("unknown_evidence_reference")
-        if " ".join(citation.quote.split()) not in " ".join(call["text"].split()):
-            raise ToolRejected("evidence_quote_not_found")
-        cited.add(citation.evidence_ref)
-    checks = (request or {}).get("checks", [])
-    if sorted(c.check_index for c in review.checks) != list(range(len(checks))):
-        raise ToolRejected("review_check_coverage_required")
-    for item in review.checks:
-        if not set(item.evidence_refs).issubset(cited):
-            raise ToolRejected("check_requires_cited_evidence")
-        matched = [c for c in calls if matches(checks[item.check_index], c)]
-        if item.status == "not_performed" and matched:
-            raise ToolRejected("check_execution_status_mismatch")
-        if item.status == "answered":
-            usable = {
-                c["evidence_ref"]
-                for c in matched
-                if c["quality"] in {"available", "empty_result", "object_absent"}
-            }
-            if not usable.intersection(item.evidence_refs):
-                raise ToolRejected("check_not_supported_by_execution")
-        if item.status == "answered_alternative" and not any(
-            lookup[r]["quality"] in {"available", "empty_result", "object_absent"}
-            for r in item.evidence_refs
+    usable_quality = {"available", "empty_result", "object_absent"}
+    warnings, cited, attached_citations = [], set(), []
+    review = review.model_copy(deep=True)
+
+    def attach(ref, citation=None):
+        if ref not in lookup:
+            warnings.append("unknown_evidence_reference_ignored")
+            return False
+        if ref in cited:
+            return True
+        call = lookup[ref]
+        if (
+            citation
+            and citation.quote
+            and " ".join(citation.quote.split()) not in " ".join(call["text"].split())
         ):
-            raise ToolRejected("alternative_evidence_required")
+            raise ToolRejected(
+                "evidence_quote_not_found",
+                evidence_ref=ref,
+                next_action="省略quote，程序直接附原文，无需重复read_observation",
+            )
+        citation = citation or Citation(evidence_ref=ref)
+        cited.add(ref)
+        attached_citations.append(
+            {
+                **citation.model_dump(),
+                "quote": citation.quote or call["text"][:400],
+                "quote_origin": "supplied" if citation.quote else "source_attached",
+            }
+        )
+        return True
+
+    for citation in review.citations:
+        attach(citation.evidence_ref, citation)
+    checks = (request or {}).get("checks", [])
+    coverage = check_coverage(request, calls)
+    supplied = {}
+    for item in review.checks:
+        if item.check_index >= len(checks) or item.check_index in supplied:
+            warnings.append("review_check_index_ignored")
+        else:
+            supplied[item.check_index] = item
+    normalized = []
+    gaps = []
+    for index, check in enumerate(checks):
+        matched = coverage[index]
+        usable = {c["evidence_ref"] for c in matched if c["quality"] in usable_quality}
+        item = supplied.get(index)
+        if item is None:
+            refs = [c["evidence_ref"] for c in matched if c["evidence_ref"] in usable][:8]
+            item = CheckReview(
+                check_index=index,
+                status="answered"
+                if refs and review.gap_status == "answered"
+                else "inconclusive"
+                if matched
+                else "not_performed",
+                evidence_refs=refs,
+                reason="程序派生执行覆盖；是否回答语义问题依据Master的gap_status，不是自动因果判定",
+            )
+        # 引用只能来自已有返回；显式逐项引用不必在citations中再抄一遍。
+        refs = [r for r in item.evidence_refs if attach(r)]
+        status = item.status
+        if status == "answered" and not usable.intersection(refs):
+            if usable:
+                # Master判断该检查已回答，程序补上该检查实际返回的引用；不改候选判断。
+                refs = [c["evidence_ref"] for c in matched if c["evidence_ref"] in usable][:8]
+                for ref in refs:
+                    attach(ref)
+                warnings.append("check_execution_references_attached")
+            else:
+                status = "inconclusive" if matched else "not_performed"
+                warnings.append("check_not_supported_by_execution")
+        elif status == "answered_alternative" and not any(
+            lookup[r]["quality"] in usable_quality for r in refs
+        ):
+            status = "inconclusive"
+            warnings.append("alternative_evidence_required")
+        elif status == "not_performed" and matched:
+            status = "inconclusive"
+            warnings.append("check_execution_status_mismatch")
+        if status not in {"answered", "answered_alternative"}:
+            gaps.append(f"检查{index}尚未回答：{check.get('target') or check['tool']}"[:400])
+        normalized.append(item.model_copy(update={"status": status, "evidence_refs": refs}))
+    review.checks = normalized
     if review.gap_status == "answered" and (
-        not review.citations
-        or any(c.status not in {"answered", "answered_alternative"} for c in review.checks)
+        gaps
+        or not cited
+        or not any(lookup[r]["quality"] in usable_quality for r in cited)
+        or task_state != "completed"
+        or completion in {"partial", "blocked"}
+        or "unknown_evidence_reference_ignored" in warnings
+        or "review_check_index_ignored" in warnings
     ):
-        raise ToolRejected("gap_not_answered")
-    if review.gap_status == "answered" and not any(
-        lookup[r]["quality"] in {"available", "empty_result", "object_absent"} for r in cited
-    ):
-        raise ToolRejected("usable_evidence_required")
+        review.gap_status = "needs_followup"
+        warnings.append("gap_downgraded_to_needs_followup")
+        if not gaps:
+            gaps.append("有效引用或任务完成状态不足，保留缺口，不能认定证据足够")
+    review.remaining_uncertainties = list(dict.fromkeys(review.remaining_uncertainties + gaps))
+    # 自动生成的检查缺口也必须保留；不按原模型列表长度丢弃。
     expected = {
         "answered": "evidence_sufficient",
         "needs_followup": "followup",
@@ -313,24 +411,30 @@ def validate_review(
         "execution_blocked": "execution_blocked",
     }[review.gap_status]
     if disposition is not None and disposition != expected:
-        raise ToolRejected("review_disposition_mismatch", expected_disposition=expected)
-    if expected == "evidence_sufficient" and (
-        task_state != "completed" or completion in {"partial", "blocked"}
-    ):
-        raise ToolRejected("incomplete_task_not_sufficient")
+        warnings.append("review_disposition_normalized")
+        if disposition == "followup" and expected == "evidence_sufficient":
+            expected = "followup"
+            review.gap_status = "needs_followup"
+            review.remaining_uncertainties.append("Master显式要求补查，保留缺口，不自动关闭")
     resolved = set()
+    by_id = {uncertainty_id(text): text for text in prior_uncertainties}
     for item in review.resolved_uncertainties:
-        if item.uncertainty not in prior_uncertainties:
-            raise ToolRejected("unknown_prior_uncertainty")
+        text = by_id.get(item.uncertainty, item.uncertainty)
+        if text not in prior_uncertainties:
+            warnings.append("unrecognized_uncertainty_kept_unresolved")
+            continue  # 不能误清除问题，也不因写法不匹配卡死整次反馈。
         if not set(item.evidence_refs).issubset(cited) or not any(
             lookup[r]["quality"] in {"available", "empty_result", "object_absent"}
             for r in item.evidence_refs
         ):
-            raise ToolRejected("uncertainty_resolution_requires_evidence")
-        resolved.add(item.uncertainty)
+            warnings.append("uncertainty_resolution_requires_evidence")
+            continue
+        resolved.add(text)
     # 引文对应真实返回不等于因果成立；该边界在状态与持久化结果中明确保留。
     return {
         **review.model_dump(),
+        "citations": attached_citations,
+        "warnings": list(dict.fromkeys(warnings)),
         "inherited_uncertainties": [
             u
             for u in prior_uncertainties
